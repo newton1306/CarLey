@@ -1,0 +1,11 @@
+name = "car-dashboard-worker"
+main = "src/index.ts"
+compatibility_date = "2025-04-07"
+
+[[durable_objects.bindings]]
+name = "CAR_ROOM"
+class_name = "CarRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CarRoomDO"]
