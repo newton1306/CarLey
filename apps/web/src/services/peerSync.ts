@@ -40,6 +40,9 @@ export class IpadPeerHub {
   private destroyed = false;
   private retryCount = 0;
   private retryTimer: number | null = null;
+  private reconnectSignalTimer: number | null = null;
+  private kickCloseTimers = new Set<number>();
+  private recentlyKickedUntil = new Map<string, number>();
   private lastSnapshot: HubSnapshot | null = null;
   private staleTimer: number | null = null;
 
@@ -85,8 +88,10 @@ export class IpadPeerHub {
 
     peer.on('disconnected', () => {
       if (this.destroyed || peer.destroyed) return;
+      if (this.reconnectSignalTimer !== null) clearTimeout(this.reconnectSignalTimer);
       // Quietly reconnect signaling without tearing down open WebRTC DataChannels
-      window.setTimeout(() => {
+      this.reconnectSignalTimer = window.setTimeout(() => {
+        this.reconnectSignalTimer = null;
         if (!this.destroyed && !peer.destroyed && peer.disconnected) {
           try {
             peer.reconnect();
@@ -99,14 +104,22 @@ export class IpadPeerHub {
 
     peer.on('error', (err: { type?: string; message?: string }) => {
       if (this.destroyed) return;
-      if (err.type === 'unavailable-id' && this.retryCount < 6) {
+      if (err.type === 'unavailable-id') {
         this.retryCount++;
+        const backoffMs = Math.min(
+          15000,
+          Math.round(1800 * Math.pow(1.5, Math.min(this.retryCount - 1, 5)))
+        );
         try {
           peer.destroy();
         } catch {
           // Ignore
         }
-        this.retryTimer = window.setTimeout(() => this.initPeer(), 1800);
+        if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+        this.retryTimer = window.setTimeout(() => {
+          this.retryTimer = null;
+          this.initPeer();
+        }, backoffMs);
         return;
       }
       if (this.connections.size === 0) {
@@ -117,12 +130,6 @@ export class IpadPeerHub {
 
   private attachConnection(conn: DataConnection): void {
     let boundDeviceId = conn.peer;
-
-    conn.on('open', () => {
-      if (this.lastSnapshot) {
-        this.sendToConn(conn, { type: 'hub:snapshot', snapshot: this.lastSnapshot });
-      }
-    });
 
     conn.on('data', (raw) => {
       const msg = raw as PhoneToHubMessage;
@@ -136,6 +143,22 @@ export class IpadPeerHub {
       }
 
       if (msg.type === 'phone:hello') {
+        const kickUntil = this.recentlyKickedUntil.get(msg.deviceId);
+        if (kickUntil && Date.now() < kickUntil) {
+          this.sendToConn(conn, { type: 'hub:kicked', reason: 'Disconnected by iPad Hub' });
+          const timerId = window.setTimeout(() => {
+            this.kickCloseTimers.delete(timerId);
+            try {
+              conn.close();
+            } catch {
+              // Ignore
+            }
+          }, 200);
+          this.kickCloseTimers.add(timerId);
+          return;
+        }
+        this.recentlyKickedUntil.delete(msg.deviceId);
+
         boundDeviceId = msg.deviceId;
         const previousConn = this.connections.get(boundDeviceId);
         if (previousConn && previousConn !== conn) {
@@ -223,15 +246,20 @@ export class IpadPeerHub {
   }
 
   kickDevice(deviceId: string): void {
+    this.recentlyKickedUntil.set(deviceId, Date.now() + 3000);
     const conn = this.connections.get(deviceId);
     if (conn) {
-      this.sendToConn(conn, { type: 'hub:kicked', reason: 'Disconnected by iPad Hub' });
-      try {
-        conn.close();
-      } catch {
-        // Ignore
-      }
       this.connections.delete(deviceId);
+      this.sendToConn(conn, { type: 'hub:kicked', reason: 'Disconnected by iPad Hub' });
+      const timerId = window.setTimeout(() => {
+        this.kickCloseTimers.delete(timerId);
+        try {
+          conn.close();
+        } catch {
+          // Ignore
+        }
+      }, 200);
+      this.kickCloseTimers.add(timerId);
     }
     if (this.devices.delete(deviceId)) {
       this.emitDevices();
@@ -244,10 +272,18 @@ export class IpadPeerHub {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
+    if (this.reconnectSignalTimer !== null) {
+      clearTimeout(this.reconnectSignalTimer);
+      this.reconnectSignalTimer = null;
+    }
     if (this.staleTimer !== null) {
       clearInterval(this.staleTimer);
       this.staleTimer = null;
     }
+    for (const timerId of this.kickCloseTimers) {
+      clearTimeout(timerId);
+    }
+    this.kickCloseTimers.clear();
     for (const conn of this.connections.values()) {
       try {
         conn.close();
@@ -276,17 +312,20 @@ export interface PhonePeerCallbacks {
 /**
  * Stable Mobile Companion WebRTC Client:
  * - Never tears down a healthy open DataChannel on transient signaling errors.
- * - Uses heartbeat pong timeout (18s) and visibility/online events to recover quickly.
+ * - Uses heartbeat pong timeout (20s) and visibility/online events to recover quickly.
  */
 export class PhonePeerClient {
   private peer: Peer | null = null;
   private conn: DataConnection | null = null;
   private destroyed = false;
   private reconnectTimer: number | null = null;
+  private reconnectSignalTimer: number | null = null;
+  private handshakeTimer: number | null = null;
   private pingTimer: number | null = null;
   private lastPongAt = 0;
   private kicked = false;
   private isConnectingChannel = false;
+  private listenersBound = false;
 
   constructor(
     private roomId: string,
@@ -297,6 +336,7 @@ export class PhonePeerClient {
 
   private onResume = () => {
     if (this.destroyed || this.kicked) return;
+    if (document.visibilityState === 'hidden') return;
     if (!this.conn || !this.conn.open) {
       this.scheduleReconnect(200);
     }
@@ -307,10 +347,18 @@ export class PhonePeerClient {
     this.kicked = false;
     this.callbacks.onStatus('connecting');
 
-    document.addEventListener('visibilitychange', this.onResume);
-    window.addEventListener('online', this.onResume);
+    if (!this.listenersBound) {
+      this.listenersBound = true;
+      document.addEventListener('visibilitychange', this.onResume);
+      window.addEventListener('online', this.onResume);
+    }
 
     this.initPeer();
+  }
+
+  manualReconnect(): void {
+    this.destroy();
+    this.connect();
   }
 
   private initPeer(): void {
@@ -327,9 +375,11 @@ export class PhonePeerClient {
 
     peer.on('disconnected', () => {
       if (this.destroyed || this.kicked || peer.destroyed) return;
+      if (this.reconnectSignalTimer !== null) clearTimeout(this.reconnectSignalTimer);
       // Do NOT disrupt an already-open WebRTC DataChannel! Just silently reconnect signaling.
-      window.setTimeout(() => {
-        if (!this.destroyed && !peer.destroyed && peer.disconnected) {
+      this.reconnectSignalTimer = window.setTimeout(() => {
+        this.reconnectSignalTimer = null;
+        if (!this.destroyed && !this.kicked && !peer.destroyed && peer.disconnected) {
           try {
             peer.reconnect();
           } catch {
@@ -360,8 +410,10 @@ export class PhonePeerClient {
     const conn = this.peer.connect(getHubPeerId(this.roomId), { reliable: true });
     this.conn = conn;
 
+    if (this.handshakeTimer !== null) clearTimeout(this.handshakeTimer);
     // Timeout if WebRTC handshake hangs > 8s
-    const handshakeTimeout = window.setTimeout(() => {
+    this.handshakeTimer = window.setTimeout(() => {
+      this.handshakeTimer = null;
       if (!conn.open && this.conn === conn && !this.destroyed) {
         this.isConnectingChannel = false;
         try {
@@ -374,7 +426,10 @@ export class PhonePeerClient {
     }, 8000);
 
     conn.on('open', () => {
-      clearTimeout(handshakeTimeout);
+      if (this.handshakeTimer !== null) {
+        clearTimeout(this.handshakeTimer);
+        this.handshakeTimer = null;
+      }
       if (this.conn !== conn) return;
       this.isConnectingChannel = false;
       this.lastPongAt = Date.now();
@@ -405,7 +460,10 @@ export class PhonePeerClient {
     });
 
     const handleClose = () => {
-      clearTimeout(handshakeTimeout);
+      if (this.handshakeTimer !== null) {
+        clearTimeout(this.handshakeTimer);
+        this.handshakeTimer = null;
+      }
       if (this.conn !== conn) return;
       this.isConnectingChannel = false;
       this.stopPing();
@@ -447,6 +505,7 @@ export class PhonePeerClient {
     if (this.destroyed || this.kicked) return;
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
       if (this.destroyed || this.kicked) return;
       if (this.conn?.open) return;
       if (this.peer && !this.peer.destroyed && this.peer.open) {
@@ -474,12 +533,24 @@ export class PhonePeerClient {
 
   destroy(): void {
     this.destroyed = true;
-    document.removeEventListener('visibilitychange', this.onResume);
-    window.removeEventListener('online', this.onResume);
+    this.isConnectingChannel = false;
+    if (this.listenersBound) {
+      this.listenersBound = false;
+      document.removeEventListener('visibilitychange', this.onResume);
+      window.removeEventListener('online', this.onResume);
+    }
     this.stopPing();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.reconnectSignalTimer !== null) {
+      clearTimeout(this.reconnectSignalTimer);
+      this.reconnectSignalTimer = null;
+    }
+    if (this.handshakeTimer !== null) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = null;
     }
     if (this.conn) {
       try {

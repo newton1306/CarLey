@@ -15,7 +15,14 @@ export async function fetchWeather(lat: number, lng: number): Promise<WeatherInf
     `&current=temperature_2m,weather_code,is_day,wind_speed_10m` +
     `&daily=sunrise,sunset,precipitation_probability_max&timezone=auto&forecast_days=1`;
 
-  const resp = await fetch(url);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Weather timeout')), 8000);
+  let resp: Response;
+  try {
+    resp = await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!resp.ok) throw new Error(`Open-Meteo error ${resp.status}`);
   const data = (await resp.json()) as {
     current: {

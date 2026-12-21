@@ -96,4 +96,37 @@ describe('hubState collaborative music reducer', () => {
     state = applyMusicAction(state, { type: 'music:control', action: 'prev' });
     expect(state.playback.currentTrack?.videoId).toBe('v1111111111');
   });
+
+  it('prevents play or sync_state from setting isPlaying=true when no track or queue exists', () => {
+    const empty = createInitialMusicState(100);
+    const afterPlay = applyMusicAction(empty, { type: 'music:control', action: 'play' });
+    expect(afterPlay.playback.isPlaying).toBe(false);
+
+    const afterSync = applyMusicAction(empty, {
+      type: 'music:control',
+      action: 'sync_state',
+      isPlaying: true,
+    });
+    expect(afterSync.playback.isPlaying).toBe(false);
+  });
+
+  it('clones votedBy array cleanly when promoting queued track with play_now', () => {
+    let state = createInitialMusicState(100);
+    state = applyMusicAction(state, {
+      type: 'music:add',
+      track: { videoId: 'v1111111111', title: 'One', artist: 'A', thumbnail: '', addedBy: 'H' },
+    });
+    state = applyMusicAction(state, {
+      type: 'music:add',
+      track: { videoId: 'v2222222222', title: 'Two', artist: 'B', thumbnail: '', addedBy: 'P' },
+    });
+    const queuedRef = state.queue[0];
+    state = applyMusicAction(state, { type: 'music:vote', trackId: queuedRef.id, clientId: 'u1' });
+    const votedBeforePromote = state.queue[0].votedBy;
+
+    state = applyMusicAction(state, { type: 'music:play_now', trackId: queuedRef.id });
+    expect(state.playback.currentTrack?.videoId).toBe('v2222222222');
+    expect(state.playback.currentTrack?.votedBy).not.toBe(votedBeforePromote);
+    expect(state.playback.currentTrack?.votedBy).toEqual(['u1']);
+  });
 });

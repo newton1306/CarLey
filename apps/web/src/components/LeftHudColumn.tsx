@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -59,6 +59,7 @@ interface LeftHudColumnProps {
   onResetTrip: () => void;
   route: ActiveRoute | null;
   currentStepIndex: number;
+  nextStepDistanceMeters: number;
   remainingMeters: number;
   remainingSeconds: number;
   rerouting: boolean;
@@ -66,6 +67,8 @@ interface LeftHudColumnProps {
   onCancelRoute: () => void;
   pois: PoiResult[];
   activePoiCategory: PoiCategory | null;
+  poiLoading?: boolean;
+  poiStatusMsg?: string | null;
   onSearchPoi: (cat: PoiCategory) => void;
   onClearPois: () => void;
   favorites: SavedPlace[];
@@ -112,6 +115,7 @@ export function LeftHudColumn({
   onResetTrip,
   route,
   currentStepIndex,
+  nextStepDistanceMeters,
   remainingMeters,
   remainingSeconds,
   rerouting,
@@ -119,6 +123,8 @@ export function LeftHudColumn({
   onCancelRoute,
   pois,
   activePoiCategory,
+  poiLoading,
+  poiStatusMsg,
   onSearchPoi,
   onClearPois,
   favorites,
@@ -131,7 +137,34 @@ export function LeftHudColumn({
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<PlaceSuggestion[]>([]);
+  const [searchStatusMsg, setSearchStatusMsg] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
+  const [, setTick] = useState(0);
+
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const speechRecRef = useRef<any>(null);
+
+  const speechSupported = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(
+      (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+        .SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
+    );
+  }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((n) => n + 1), 15000);
+    return () => {
+      clearInterval(id);
+      searchAbortRef.current?.abort();
+      try {
+        speechRecRef.current?.abort?.();
+      } catch {
+        // Ignore
+      }
+    };
+  }, []);
 
   const surfaceCls = isDark
     ? 'bg-[#16181D]/92 text-[#F4F5F7] border-white/[0.08]'
@@ -150,6 +183,8 @@ export function LeftHudColumn({
   const tripTimeStr = `${String(hrs).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
 
   const activeStep = route?.steps[currentStepIndex] ?? route?.steps[0];
+  const displayStepDist =
+    nextStepDistanceMeters > 0 ? nextStepDistanceMeters : (activeStep?.distanceMeters ?? remainingMeters);
   const etaDate = new Date(Date.now() + remainingSeconds * 1000);
   const etaStr = etaDate.toLocaleTimeString(lang === 'th' ? 'th-TH' : 'en-US', {
     hour: '2-digit',
@@ -161,16 +196,31 @@ export function LeftHudColumn({
     const trimmed = text.trim();
     if (!trimmed) {
       setResults([]);
+      setSearchStatusMsg(null);
       return;
     }
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
     setSearching(true);
+    setSearchStatusMsg(null);
     try {
-      const list = await searchPlaces(trimmed, currentPos);
+      const list = await searchPlaces(trimmed, currentPos, ctrl.signal);
+      if (ctrl.signal.aborted) return;
       setResults(list);
-    } catch {
+      if (list.length === 0) {
+        setSearchStatusMsg(t.noPlacesFound);
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
       setResults([]);
+      setSearchStatusMsg(t.searchError);
     } finally {
-      setSearching(false);
+      if (!ctrl.signal.aborted) {
+        setSearching(false);
+      }
     }
   };
 
@@ -181,7 +231,13 @@ export function LeftHudColumn({
       (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
     if (!SR) return;
     try {
+      try {
+        speechRecRef.current?.abort?.();
+      } catch {
+        // Ignore
+      }
       const recog = new SR();
+      speechRecRef.current = recog;
       recog.lang = lang === 'th' ? 'th-TH' : 'en-US';
       recog.interimResults = false;
       setListening(true);
@@ -203,10 +259,11 @@ export function LeftHudColumn({
 
   if (!open) {
     return (
-      <div className="pointer-events-auto self-start flex flex-col gap-2">
+      <div className="relative z-10 pointer-events-auto self-start flex flex-col gap-2">
         <button
           type="button"
           onClick={onToggleOpen}
+          aria-label={t.showLeft}
           className={`px-3.5 py-2.5 rounded-xl border backdrop-blur-2xl shadow-sm flex items-center gap-2 text-xs font-semibold transition active:scale-95 ${surfaceCls}`}
         >
           <ChevronRight className="w-4 h-4 text-[#3E6AE1]" />
@@ -231,7 +288,7 @@ export function LeftHudColumn({
 
   return (
     <aside
-      className={`pointer-events-auto h-full max-h-full w-[316px] max-w-[33vw] shrink-0 rounded-2xl border backdrop-blur-2xl shadow-xl flex flex-col overflow-hidden ${surfaceCls}`}
+      className={`relative z-10 pointer-events-auto h-full max-h-full w-[316px] max-w-[44vw] min-[900px]:max-w-[33vw] shrink-0 rounded-2xl border backdrop-blur-2xl shadow-xl flex flex-col overflow-hidden ${surfaceCls}`}
     >
       {/* 1. Tesla Speedometer & Gear Header */}
       <div className={`p-4 border-b shrink-0 ${dividerCls}`}>
@@ -251,7 +308,7 @@ export function LeftHudColumn({
             </div>
             <div className="flex items-baseline gap-1.5">
               <span
-                className={`text-6xl font-medium tabular-nums tracking-tight leading-none ${
+                className={`text-5xl min-[900px]:text-6xl font-medium tabular-nums tracking-tight leading-none ${
                   isOverspeed ? 'text-red-500' : ''
                 }`}
               >
@@ -267,6 +324,7 @@ export function LeftHudColumn({
               type="button"
               onClick={onToggleOpen}
               title={t.hidePanel}
+              aria-label={t.hidePanel}
               className={`p-1.5 rounded-lg transition ${subtleBtnCls}`}
             >
               <ChevronLeft className="w-4 h-4" />
@@ -276,6 +334,7 @@ export function LeftHudColumn({
               <button
                 type="button"
                 onClick={() => onChangeSpeedLimit(Math.max(30, speedLimitKmh - 10))}
+                aria-label="Decrease speed limit"
                 className={`w-6 h-6 rounded-md text-xs font-bold ${subtleBtnCls}`}
               >
                 -
@@ -289,6 +348,7 @@ export function LeftHudColumn({
               <button
                 type="button"
                 onClick={() => onChangeSpeedLimit(Math.min(180, speedLimitKmh + 10))}
+                aria-label="Increase speed limit"
                 className={`w-6 h-6 rounded-md text-xs font-bold ${subtleBtnCls}`}
               >
                 +
@@ -318,6 +378,7 @@ export function LeftHudColumn({
               type="button"
               onClick={onResetTrip}
               title={t.resetTrip}
+              aria-label={t.resetTrip}
               className={`p-1 rounded-md ${subtleBtnCls}`}
             >
               <RotateCcw className="w-3 h-3" />
@@ -326,8 +387,8 @@ export function LeftHudColumn({
         </div>
       </div>
 
-      {/* 2. Turn-by-Turn Navigation Block (when active) */}
-      {route && activeStep && (
+      {/* 2. Turn-by-Turn Navigation Block (renders whenever route exists, even if steps empty) */}
+      {route && (
         <div className={`p-3.5 border-b shrink-0 ${dividerCls}`}>
           <div className={`flex items-center gap-1.5 text-[11px] font-semibold mb-2 ${mutedCls}`}>
             <MapPin className="w-3.5 h-3.5 text-[#3E6AE1] shrink-0" />
@@ -340,16 +401,24 @@ export function LeftHudColumn({
           </div>
           <div className="flex items-start gap-3">
             <div className={`p-2 rounded-xl shrink-0 ${subtleBtnCls}`}>
-              <ManeuverGlyph step={activeStep} />
+              {activeStep ? (
+                <ManeuverGlyph step={activeStep} />
+              ) : (
+                <Navigation className="w-7 h-7 text-[#3E6AE1] shrink-0" />
+              )}
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-lg font-bold tabular-nums leading-tight">
-                {rerouting ? t.rerouting : formatDistance(activeStep.distanceMeters, lang)}
+                {rerouting ? t.rerouting : formatDistance(displayStepDist, lang)}
               </div>
               <p className="text-xs font-semibold leading-snug mt-0.5 line-clamp-2">
-                {lang === 'th' ? activeStep.instructionTh : activeStep.instructionEn}
+                {activeStep
+                  ? lang === 'th'
+                    ? activeStep.instructionTh
+                    : activeStep.instructionEn
+                  : route.destination.name}
               </p>
-              <div className={`text-[11px] mt-1.5 flex items-center gap-2 ${mutedCls}`}>
+              <div className={`text-[11px] mt-1.5 flex items-center gap-1.5 flex-wrap ${mutedCls}`}>
                 <span>{formatDistance(remainingMeters, lang)}</span>
                 <span>·</span>
                 <span>{formatDuration(remainingSeconds, lang)}</span>
@@ -400,14 +469,18 @@ export function LeftHudColumn({
           }}
           className="flex items-center gap-1.5"
         >
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-0">
             <Search className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                if (searchStatusMsg) setSearchStatusMsg(null);
+              }}
               placeholder={t.searchPlaceholder}
-              className={`w-full h-9 pl-8 pr-7 rounded-xl text-xs font-medium outline-none border transition ${
+              aria-label={t.searchPlaceholder}
+              className={`w-full h-9 pl-8 pr-7 rounded-xl text-base sm:text-xs font-medium outline-none border transition ${
                 isDark
                   ? 'bg-black/35 border-white/10 text-white placeholder:text-[#8E939E] focus:border-[#3E6AE1]'
                   : 'bg-white border-black/10 text-[#171A20] placeholder:text-[#5C5E62] focus:border-[#3E6AE1]'
@@ -416,9 +489,11 @@ export function LeftHudColumn({
             {query && (
               <button
                 type="button"
+                aria-label="Clear search"
                 onClick={() => {
                   setQuery('');
                   setResults([]);
+                  setSearchStatusMsg(null);
                 }}
                 className={`absolute right-2 top-1/2 -translate-y-1/2 ${mutedCls}`}
               >
@@ -426,18 +501,27 @@ export function LeftHudColumn({
               </button>
             )}
           </div>
-          <button
-            type="button"
-            onClick={handleVoiceSearch}
-            className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 transition ${
-              listening ? 'bg-red-600 text-white' : subtleBtnCls
-            }`}
-          >
-            <Mic className="w-4 h-4" />
-          </button>
+          {speechSupported && (
+            <button
+              type="button"
+              onClick={handleVoiceSearch}
+              aria-label={t.voiceSearch}
+              className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 transition ${
+                listening ? 'bg-red-600 text-white' : subtleBtnCls
+              }`}
+            >
+              <Mic className="w-4 h-4" />
+            </button>
+          )}
         </form>
 
         {searching && <div className={`text-xs ${mutedCls}`}>{t.searching}</div>}
+
+        {!searching && searchStatusMsg && (
+          <div className={`text-[11px] px-2.5 py-2 rounded-xl ${subtleBtnCls} ${mutedCls}`}>
+            {searchStatusMsg}
+          </div>
+        )}
 
         {results.length > 0 && (
           <div className="flex flex-col gap-1">
@@ -451,6 +535,7 @@ export function LeftHudColumn({
                   onClick={() => {
                     onStartRoute(r);
                     setResults([]);
+                    setSearchStatusMsg(null);
                   }}
                   className="text-left flex-1 min-w-0"
                 >
@@ -462,6 +547,7 @@ export function LeftHudColumn({
                     type="button"
                     onClick={() => onSaveFavorite(r, 'home')}
                     title={t.setHome}
+                    aria-label={t.setHome}
                     className={`p-1.5 rounded-lg ${mutedCls} hover:text-[#3E6AE1]`}
                   >
                     <Home className="w-3.5 h-3.5" />
@@ -470,6 +556,7 @@ export function LeftHudColumn({
                     type="button"
                     onClick={() => onSaveFavorite(r, 'work')}
                     title={t.setWork}
+                    aria-label={t.setWork}
                     className={`p-1.5 rounded-lg ${mutedCls} hover:text-amber-500`}
                   >
                     <Briefcase className="w-3.5 h-3.5" />
@@ -506,6 +593,14 @@ export function LeftHudColumn({
             );
           })}
         </div>
+
+        {poiLoading && <div className={`text-xs ${mutedCls}`}>{t.searching}</div>}
+
+        {!poiLoading && poiStatusMsg && (
+          <div className={`text-[11px] px-2.5 py-2 rounded-xl ${subtleBtnCls} ${mutedCls}`}>
+            {poiStatusMsg}
+          </div>
+        )}
 
         {/* Nearby POI List */}
         {pois.length > 0 && (
@@ -552,9 +647,9 @@ export function LeftHudColumn({
                     lng: homeFav.lng,
                   })
                 }
-                className={`flex-1 h-9 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${subtleBtnCls}`}
+                className={`flex-1 min-w-0 h-9 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${subtleBtnCls}`}
               >
-                <Home className="w-3.5 h-3.5 text-[#3E6AE1]" />
+                <Home className="w-3.5 h-3.5 text-[#3E6AE1] shrink-0" />
                 <span className="truncate">{t.home}</span>
               </button>
             )}
@@ -570,9 +665,9 @@ export function LeftHudColumn({
                     lng: workFav.lng,
                   })
                 }
-                className={`flex-1 h-9 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${subtleBtnCls}`}
+                className={`flex-1 min-w-0 h-9 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${subtleBtnCls}`}
               >
-                <Briefcase className="w-3.5 h-3.5 text-amber-500" />
+                <Briefcase className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 <span className="truncate">{t.work}</span>
               </button>
             )}
@@ -585,10 +680,10 @@ export function LeftHudColumn({
         <button
           type="button"
           onClick={onSaveParking}
-          className={`flex-1 h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${subtleBtnCls}`}
+          className={`flex-1 min-w-0 h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${subtleBtnCls}`}
         >
-          <ParkingCircle className="w-4 h-4 text-amber-500" />
-          <span>{t.saveParking}</span>
+          <ParkingCircle className="w-4 h-4 text-amber-500 shrink-0" />
+          <span className="truncate">{t.saveParking}</span>
         </button>
         {parkingSpot && (
           <>
@@ -604,14 +699,16 @@ export function LeftHudColumn({
                 })
               }
               title={t.goToParking}
-              className="h-9 px-3 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold flex items-center gap-1.5"
+              aria-label={t.goToParking}
+              className="h-9 px-3 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
             >
               <Car className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
               onClick={onClearParking}
-              className={`h-9 w-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
+              aria-label="Clear saved parking spot"
+              className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 ${subtleBtnCls}`}
             >
               <X className="w-3.5 h-3.5" />
             </button>

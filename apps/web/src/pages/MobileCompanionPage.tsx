@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   ClipboardPaste,
   Compass,
+  Download,
   ExternalLink,
   ListMusic,
   Moon,
@@ -11,6 +13,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Search,
   SkipBack,
   SkipForward,
@@ -25,12 +28,14 @@ import {
   haversineDistanceMeters,
   type GpsPayload,
   type HubSnapshot,
+  type PhoneToHubMessage,
 } from '@car-dash/shared';
 import { formatDistance, formatDuration, searchPlaces, type PlaceSuggestion } from '../services/navigation';
 import { PhonePeerClient } from '../services/peerSync';
 import {
   detectDefaultDeviceName,
   getOrCreateClientId,
+  getOrCreateTabDeviceId,
   loadMobileGpsSharing,
   saveDeviceName,
   saveMobileGpsSharing,
@@ -48,8 +53,19 @@ const SNAPSHOT_CACHE_KEY = 'cardash_mobile_snapshot_v1';
 const TAB_CACHE_KEY = 'cardash_mobile_tab_v1';
 const MOBILE_THEME_KEY = 'cardash_mobile_theme_v1';
 
-export function MobileCompanionPage({ roomId }: { roomId: string }) {
-  const deviceId = useMemo(() => getOrCreateClientId(), []);
+interface MobileCompanionPageProps {
+  roomId: string;
+  swUpdateReady?: boolean;
+  onApplySwUpdate?: () => void;
+}
+
+export function MobileCompanionPage({
+  roomId,
+  swUpdateReady,
+  onApplySwUpdate,
+}: MobileCompanionPageProps) {
+  const deviceId = useMemo(() => getOrCreateTabDeviceId(), []);
+  const voteClientId = useMemo(() => getOrCreateClientId(), []);
   const [deviceName, setDeviceName] = useState(() => detectDefaultDeviceName());
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(deviceName);
@@ -68,7 +84,12 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
   const [snapshot, setSnapshot] = useState<HubSnapshot | null>(() => {
     try {
       const raw = localStorage.getItem(SNAPSHOT_CACHE_KEY);
-      return raw ? (JSON.parse(raw) as HubSnapshot) : null;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as HubSnapshot;
+      if (parsed && typeof parsed.hubId === 'string' && Array.isArray(parsed.queue)) {
+        return parsed;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -81,6 +102,23 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
       return 'music';
     }
   });
+
+  // Inline mobile banner for errors / feedback (works inside both main view and search sheet)
+  const [notice, setNotice] = useState<{ text: string; tone: 'error' | 'success' | 'info' } | null>(
+    null
+  );
+  const noticeTimerRef = useRef<number | null>(null);
+  const showNotice = useCallback(
+    (text: string, tone: 'error' | 'success' | 'info' = 'info') => {
+      setNotice({ text, tone });
+      if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = window.setTimeout(() => {
+        noticeTimerRef.current = null;
+        setNotice(null);
+      }, 3200);
+    },
+    []
+  );
 
   // Dedicated full-screen Search Sheet so typing never gets covered by keyboard or shifts header
   const [searchSheet, setSearchSheet] = useState<SearchSheetKind>(null);
@@ -95,13 +133,16 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
   const [songQuery, setSongQuery] = useState('');
   const [songSearching, setSongSearching] = useState(false);
   const [songResults, setSongResults] = useState<YouTubeTrackCandidate[]>([]);
-  const [addedIds, setAddedIds] = useState<Set<string>>(() => new Set());
+  const [songSearchMsg, setSongSearchMsg] = useState<string | null>(null);
+  const [pendingAddedIds, setPendingAddedIds] = useState<Set<string>>(() => new Set());
 
   // Nav search
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeSearching, setPlaceSearching] = useState(false);
   const [placeResults, setPlaceResults] = useState<PlaceSuggestion[]>([]);
+  const [placeSearchMsg, setPlaceSearchMsg] = useState<string | null>(null);
   const [sentNavId, setSentNavId] = useState<string | null>(null);
+  const placeAbortRef = useRef<AbortController | null>(null);
 
   const clientRef = useRef<PhonePeerClient | null>(null);
   const identityRef = useRef({ deviceName, gpsSharing });
@@ -134,6 +175,13 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
       // Ignore
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    return () => {
+      placeAbortRef.current?.abort();
+      if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   // Auto-focus input when search sheet opens
   useEffect(() => {
@@ -184,6 +232,17 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
         onStatus: (s) => setConnStatus(s),
         onSnapshot: (snap) => {
           setSnapshot(snap);
+          // Reconcile optimistic pending added set against live Hub queue/currentTrack
+          setPendingAddedIds((prev) => {
+            if (prev.size === 0) return prev;
+            const liveIds = new Set<string>(snap.queue.map((t) => t.videoId));
+            if (snap.playback.currentTrack) liveIds.add(snap.playback.currentTrack.videoId);
+            const next = new Set<string>();
+            for (const id of prev) {
+              if (!liveIds.has(id)) next.add(id);
+            }
+            return next.size === prev.size ? prev : next;
+          });
           try {
             localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(snap));
           } catch {
@@ -208,6 +267,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
     });
 
     if (!gpsSharing) {
+      prevPosRef.current = null;
       void wakeLockController.disable();
       return;
     }
@@ -225,22 +285,35 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
         const now = pos.timestamp || Date.now();
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
+        const prev = prevPosRef.current;
+
+        // Filter out inaccurate jumps once we already have a lock
+        if (prev && pos.coords.accuracy > 100) {
+          return;
+        }
 
         let speedKmh =
           typeof pos.coords.speed === 'number' && pos.coords.speed >= 0
             ? pos.coords.speed * 3.6
             : null;
         let heading =
-          typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
+          typeof pos.coords.heading === 'number' &&
+          Number.isFinite(pos.coords.heading) &&
+          pos.coords.heading >= 0 &&
+          pos.coords.heading <= 360
             ? pos.coords.heading
             : null;
 
-        const prev = prevPosRef.current;
         if (prev && now > prev.ts) {
           const dist = haversineDistanceMeters(prev, { lat, lng });
-          const dtSec = (now - prev.ts) / 1000;
-          if (speedKmh === null && dtSec > 0.3 && dist < 500) {
-            speedKmh = (dist / dtSec) * 3.6;
+          const dtSec = Math.max(0.3, (now - prev.ts) / 1000);
+          const derivedKmh = (dist / dtSec) * 3.6;
+
+          if (dist > 1500 && derivedKmh > 220) {
+            return;
+          }
+          if (speedKmh === null && dist < 500) {
+            speedKmh = dist >= 2 ? Math.min(220, derivedKmh) : 0;
           }
           if (heading === null && speedKmh !== null && speedKmh >= 5 && dist >= 6) {
             heading = computeBearing(prev, { lat, lng });
@@ -251,7 +324,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
         const payload: GpsPayload = {
           lat,
           lng,
-          speedKmh: speedKmh ?? 0,
+          speedKmh: Math.min(220, speedKmh ?? 0),
           heading,
           accuracy: pos.coords.accuracy,
           altitude: pos.coords.altitude,
@@ -269,15 +342,39 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
     };
   }, [gpsSharing, deviceId]);
 
+  const sendToHub = useCallback(
+    (msg: PhoneToHubMessage): boolean => {
+      const ok = clientRef.current?.send(msg) ?? false;
+      if (!ok) {
+        showNotice('ยังไม่ได้เชื่อมต่อกับ iPad Hub — กรุณารอสักครู่หรือกดเชื่อมต่อใหม่', 'error');
+      }
+      return ok;
+    },
+    [showNotice]
+  );
+
   const runSongSearch = async (queryText: string) => {
     const q = queryText.trim();
-    if (!q) return;
+    if (!q) {
+      setSongResults([]);
+      setSongSearchMsg(null);
+      return;
+    }
     setSongSearching(true);
+    setSongSearchMsg(null);
     try {
-      const list = await searchYouTubeTracks(q, snapshot?.ytApiKey);
-      setSongResults(list);
+      const { results, error } = await searchYouTubeTracks(q, snapshot?.ytApiKey);
+      setSongResults(results);
+      if (error === 'invalid_key') {
+        setSongSearchMsg('YouTube API Key ไม่ถูกต้อง (ตรวจสอบในการตั้งค่าบน iPad)');
+      } else if (error === 'network' && results.length === 0) {
+        setSongSearchMsg('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ค้นหาเพลงได้ — ลองวางลิงก์ YouTube แทน');
+      } else if (results.length === 0) {
+        setSongSearchMsg('ไม่พบเพลงที่ค้นหา — ลองวางลิงก์ YouTube / YT Music แทน');
+      }
     } catch {
       setSongResults([]);
+      setSongSearchMsg('เกิดข้อผิดพลาดในการค้นหาเพลง');
     } finally {
       setSongSearching(false);
     }
@@ -285,28 +382,56 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
 
   const runPlaceSearch = async (queryText: string) => {
     const q = queryText.trim();
-    if (!q) return;
+    if (!q) {
+      setPlaceResults([]);
+      setPlaceSearchMsg(null);
+      return;
+    }
+    placeAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    placeAbortRef.current = ctrl;
     setPlaceSearching(true);
+    setPlaceSearchMsg(null);
     try {
       const near = localGps ? { lat: localGps.lat, lng: localGps.lng } : undefined;
-      const list = await searchPlaces(q, near);
+      const list = await searchPlaces(q, near, ctrl.signal);
+      if (ctrl.signal.aborted) return;
       setPlaceResults(list);
-    } catch {
+      if (list.length === 0) {
+        setPlaceSearchMsg('ไม่พบสถานที่ที่ค้นหา');
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
       setPlaceResults([]);
+      setPlaceSearchMsg('เกิดข้อผิดพลาดในการค้นหาสถานที่');
     } finally {
-      setPlaceSearching(false);
+      if (!ctrl.signal.aborted) {
+        setPlaceSearching(false);
+      }
     }
   };
 
   const handlePasteSongLink = async () => {
     try {
+      if (!navigator.clipboard?.readText) {
+        setSearchSheet('music');
+        showNotice('กดค้างแล้ววางลิงก์ในช่องค้นหาได้เลย', 'info');
+        return;
+      }
       const text = (await navigator.clipboard.readText()).trim();
-      if (!text) return;
+      if (!text) {
+        setSearchSheet('music');
+        showNotice('คลิปบอร์ดว่างเปล่า — คัดลอกลิงก์จาก YT Music แล้วลองใหม่', 'info');
+        return;
+      }
       setSongQuery(text);
       setSearchSheet('music');
       void runSongSearch(text);
     } catch {
       setSearchSheet('music');
+      showNotice('เปิดช่องวางลิงก์แล้ว — กดวางในช่องค้นหาได้เลย', 'info');
     }
   };
 
@@ -334,33 +459,36 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
       {/* Safe-Area Sticky Header (always clears iPhone notch/Dynamic Island in standalone PWA) */}
       <header
         style={{ paddingTop: 'max(14px, calc(env(safe-area-inset-top, 0px) + 10px))' }}
-        className={`sticky top-0 z-20 px-4 pb-3 border-b flex items-center justify-between gap-2 ${headerBg}`}
+        className={`sticky top-0 z-20 px-3.5 sm:px-4 pb-3 border-b flex items-center justify-between gap-2 ${headerBg}`}
       >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-[#3E6AE1]/15 text-[#3E6AE1] flex items-center justify-center shrink-0">
-            <Smartphone className="w-5 h-5" />
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#3E6AE1]/15 text-[#3E6AE1] flex items-center justify-center shrink-0">
+            <Smartphone className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-bold truncate">CarDash Mobile</div>
+            <div className="text-[13px] sm:text-sm font-bold whitespace-nowrap">CarDash Mobile</div>
             <div className={`text-[11px] font-mono ${mutedCls}`}>ROOM: {roomId}</div>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() =>
               setThemeMode((m) => (m === 'auto' ? 'day' : m === 'day' ? 'night' : 'auto'))
             }
-            className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${subtleBtnCls}`}
+            aria-label="Toggle theme mode"
+            className={`h-7 px-2 sm:px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${subtleBtnCls}`}
             title="Theme (Auto / Day / Night)"
           >
             {isDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-            <span>{themeMode === 'auto' ? 'Auto' : themeMode === 'day' ? 'Day' : 'Night'}</span>
+            <span className="hidden min-[390px]:inline">
+              {themeMode === 'auto' ? 'Auto' : themeMode === 'day' ? 'Day' : 'Night'}
+            </span>
           </button>
 
           <span
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 shrink-0 ${
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 shrink-0 ${
               connStatus === 'connected'
                 ? 'bg-emerald-500/15 text-emerald-500'
                 : connStatus === 'kicked'
@@ -381,7 +509,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
               {connStatus === 'connected'
                 ? 'Connected'
                 : connStatus === 'kicked'
-                ? 'Disconnected'
+                ? 'Removed'
                 : 'Connecting...'}
             </span>
           </span>
@@ -393,6 +521,65 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
         style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 28px)' }}
         className="flex-1 px-4 pt-3.5 flex flex-col gap-3.5"
       >
+        {/* Non-intrusive PWA Update Prompt */}
+        {swUpdateReady && onApplySwUpdate && (
+          <div className="rounded-xl px-3.5 py-2.5 bg-emerald-600 text-white flex items-center justify-between gap-2 text-xs font-semibold">
+            <div className="flex items-center gap-2 min-w-0">
+              <Download className="w-4 h-4 shrink-0" />
+              <span className="truncate">มีเวอร์ชันใหม่พร้อมอัปเดต</span>
+            </div>
+            <button
+              type="button"
+              onClick={onApplySwUpdate}
+              className="h-7 px-2.5 rounded-lg bg-white text-emerald-700 font-bold shrink-0"
+            >
+              อัปเดตเลย
+            </button>
+          </div>
+        )}
+
+        {/* Kicked / Removed Reconnect Banner */}
+        {connStatus === 'kicked' && (
+          <div className="rounded-xl px-3.5 py-3 bg-red-500/15 border border-red-500/30 text-red-500 flex items-center justify-between gap-2 text-xs font-semibold">
+            <span>ถูกตัดการเชื่อมต่อจาก iPad Hub แล้ว</span>
+            <button
+              type="button"
+              onClick={() => clientRef.current?.manualReconnect()}
+              className="h-8 px-3 rounded-lg bg-red-600 text-white font-semibold flex items-center gap-1.5 shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>เชื่อมต่อใหม่</span>
+            </button>
+          </div>
+        )}
+
+        {/* Inline Feedback Notice */}
+        {notice && (
+          <div
+            role="status"
+            className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 border ${
+              notice.tone === 'error'
+                ? 'bg-red-500/15 border-red-500/30 text-red-500'
+                : notice.tone === 'success'
+                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                : `${cardCls}`
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{notice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss message"
+              className="p-0.5 opacity-70 hover:opacity-100 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Device Name + Live Hub Telemetry */}
         <section className={`rounded-2xl border p-3.5 flex flex-col gap-3 ${cardCls}`}>
           {editingName ? (
@@ -402,7 +589,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                 const next = nameDraft.trim() || 'Mobile Device';
                 setDeviceName(next);
                 setEditingName(false);
-                clientRef.current?.send({
+                sendToHub({
                   type: 'phone:rename',
                   deviceId,
                   deviceName: next,
@@ -416,6 +603,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                 value={nameDraft}
                 maxLength={24}
                 onChange={(e) => setNameDraft(e.target.value)}
+                aria-label="Device name"
                 className={`flex-1 min-w-0 border rounded-lg px-2.5 py-1.5 text-base font-semibold outline-none focus:border-[#3E6AE1] ${inputCls}`}
               />
               <button
@@ -437,6 +625,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                   setNameDraft(deviceName);
                   setEditingName(true);
                 }}
+                aria-label="Edit device name"
                 className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 shrink-0 ${subtleBtnCls}`}
               >
                 <Pencil className="w-3 h-3" />
@@ -495,6 +684,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
           <button
             type="button"
             onClick={() => setGpsSharing((v) => !v)}
+            aria-label="Toggle GPS sharing"
             className={`h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 ${
               gpsSharing ? 'bg-emerald-600 text-white' : subtleBtnCls
             }`}
@@ -545,7 +735,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
               <button
                 type="button"
                 onClick={() => setSearchSheet('music')}
-                className={`flex-1 h-11 px-3.5 rounded-xl border flex items-center gap-2.5 text-left ${cardCls}`}
+                className={`flex-1 min-w-0 h-11 px-3.5 rounded-xl border flex items-center gap-2.5 text-left ${cardCls}`}
               >
                 <Search className={`w-4 h-4 shrink-0 ${mutedCls}`} />
                 <span className={`text-xs font-medium truncate ${mutedCls}`}>
@@ -601,17 +791,17 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    clientRef.current?.send({ type: 'music:control', action: 'prev', deviceName })
-                  }
+                  aria-label="Previous track"
+                  onClick={() => sendToHub({ type: 'music:control', action: 'prev', deviceName })}
                   className={`h-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
                 >
                   <SkipBack className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
+                  aria-label="Play or Pause"
                   onClick={() =>
-                    clientRef.current?.send({
+                    sendToHub({
                       type: 'music:control',
                       action: snapshot?.playback.isPlaying ? 'pause' : 'play',
                       deviceName,
@@ -627,9 +817,8 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    clientRef.current?.send({ type: 'music:control', action: 'next', deviceName })
-                  }
+                  aria-label="Next track"
+                  onClick={() => sendToHub({ type: 'music:control', action: 'next', deviceName })}
                   className={`h-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
                 >
                   <SkipForward className="w-4 h-4" />
@@ -642,7 +831,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                 คิวถัดไป ({snapshot?.queue.length ?? 0})
               </div>
               {(snapshot?.queue ?? []).map((track) => {
-                const voted = track.votedBy.includes(deviceId);
+                const voted = track.votedBy.includes(voteClientId);
                 return (
                   <div
                     key={track.id}
@@ -660,12 +849,13 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                     <button
                       type="button"
                       onClick={() =>
-                        clientRef.current?.send({
+                        sendToHub({
                           type: 'music:vote',
                           trackId: track.id,
-                          clientId: deviceId,
+                          clientId: voteClientId,
                         })
                       }
+                      aria-label={`Vote for ${track.title}`}
                       className={`h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 shrink-0 ${
                         voted ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
                       }`}
@@ -702,7 +892,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => clientRef.current?.send({ type: 'nav:cancel', deviceName })}
+                  onClick={() => sendToHub({ type: 'nav:cancel', deviceName })}
                   className="h-8 px-3 rounded-lg bg-red-600/15 text-red-500 text-xs font-semibold shrink-0"
                 >
                   ยกเลิก
@@ -715,15 +905,20 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
         {/* Tab 3: All Connected Devices */}
         {activeTab === 'devices' && (
           <div className="flex flex-col gap-2">
+            {(!snapshot?.devices || snapshot.devices.length === 0) && (
+              <div className={`p-5 rounded-xl border text-center text-xs ${cardCls} ${mutedCls}`}>
+                ยังไม่มีอุปกรณ์เชื่อมต่อกับ iPad Hub
+              </div>
+            )}
             {(snapshot?.devices ?? []).map((dev) => (
               <div
                 key={dev.deviceId}
-                className={`p-3 rounded-xl border flex items-center justify-between ${cardCls}`}
+                className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${cardCls}`}
               >
-                <div>
+                <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                    <span className="text-xs font-bold">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                    <span className="text-xs font-bold truncate">
                       {dev.deviceName} {dev.deviceId === deviceId ? '(เครื่องนี้)' : ''}
                     </span>
                   </div>
@@ -732,7 +927,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                   </div>
                 </div>
                 {snapshot?.activeGpsDeviceId === dev.deviceId && (
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold shrink-0">
                     GPS Active
                   </span>
                 )}
@@ -756,6 +951,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
               <button
                 type="button"
                 onClick={() => setSearchSheet(null)}
+                aria-label="Close search sheet"
                 className={`h-8 px-3 rounded-lg text-xs font-semibold flex items-center gap-1 ${subtleBtnCls}`}
               >
                 <X className="w-3.5 h-3.5" />
@@ -777,7 +973,10 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                     ref={searchInputRef}
                     type="text"
                     value={songQuery}
-                    onChange={(e) => setSongQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSongQuery(e.target.value);
+                      if (songSearchMsg) setSongSearchMsg(null);
+                    }}
                     placeholder="วางลิงก์ YT Music หรือชื่อเพลง..."
                     className={`w-full h-11 pl-9 pr-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
                   />
@@ -804,7 +1003,10 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                     ref={searchInputRef}
                     type="text"
                     value={placeQuery}
-                    onChange={(e) => setPlaceQuery(e.target.value)}
+                    onChange={(e) => {
+                      setPlaceQuery(e.target.value);
+                      if (placeSearchMsg) setPlaceSearchMsg(null);
+                    }}
                     placeholder="พิมพ์ชื่อสถานที่..."
                     className={`w-full h-11 pl-9 pr-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
                   />
@@ -822,9 +1024,30 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
 
           {/* Results Scroll Area between Search Input and Keyboard */}
           <div className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-2">
+            {notice && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-500 text-xs font-semibold">
+                {notice.text}
+              </div>
+            )}
+
+            {searchSheet === 'music' && songSearchMsg && !songSearching && (
+              <div className={`p-4 rounded-xl border text-center text-xs ${cardCls} ${mutedCls}`}>
+                {songSearchMsg}
+              </div>
+            )}
+
+            {searchSheet === 'nav' && placeSearchMsg && !placeSearching && (
+              <div className={`p-4 rounded-xl border text-center text-xs ${cardCls} ${mutedCls}`}>
+                {placeSearchMsg}
+              </div>
+            )}
+
             {searchSheet === 'music' &&
               songResults.map((item) => {
-                const added = addedIds.has(item.videoId);
+                const inHub =
+                  snapshot?.playback.currentTrack?.videoId === item.videoId ||
+                  (snapshot?.queue ?? []).some((q) => q.videoId === item.videoId);
+                const added = inHub || pendingAddedIds.has(item.videoId);
                 return (
                   <div
                     key={item.videoId}
@@ -841,8 +1064,9 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                     </div>
                     <button
                       type="button"
+                      disabled={added}
                       onClick={() => {
-                        clientRef.current?.send({
+                        const ok = sendToHub({
                           type: 'music:add',
                           track: {
                             videoId: item.videoId,
@@ -854,7 +1078,9 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                           },
                           deviceName,
                         });
-                        setAddedIds((s) => new Set(s).add(item.videoId));
+                        if (ok) {
+                          setPendingAddedIds((s) => new Set(s).add(item.videoId));
+                        }
                       }}
                       className={`h-9 px-3 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
                         added ? 'bg-emerald-600/20 text-emerald-500' : 'bg-[#3E6AE1] text-white'
@@ -882,7 +1108,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                     <button
                       type="button"
                       onClick={() => {
-                        clientRef.current?.send({
+                        const ok = sendToHub({
                           type: 'nav:set_destination',
                           destination: {
                             name: p.name,
@@ -892,8 +1118,11 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
                             requestedBy: deviceName,
                           },
                         });
-                        setSentNavId(p.id);
-                        setSearchSheet(null);
+                        if (ok) {
+                          setSentNavId(p.id);
+                          showNotice(`ส่งจุดหมาย "${p.name}" ไปที่ iPad แล้ว`, 'success');
+                          setSearchSheet(null);
+                        }
                       }}
                       className={`h-9 px-3.5 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
                         sent ? 'bg-emerald-600 text-white' : 'bg-[#3E6AE1] text-white'

@@ -6,14 +6,31 @@ class WakeLockController {
   private audioCtx: AudioContext | null = null;
   private active = false;
 
+  private listenerBound = false;
+
+  private ensureVisibilityListener() {
+    if (this.listenerBound || typeof document === 'undefined') return;
+    this.listenerBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (this.active && document.visibilityState === 'visible') {
+        void this.enable();
+      }
+    });
+  }
+
   async enable(): Promise<boolean> {
     this.active = true;
+    this.ensureVisibilityListener();
     let locked = false;
 
     if ('wakeLock' in navigator) {
       try {
+        if (this.sentinel && !this.sentinel.released) {
+          return true;
+        }
         this.sentinel = await navigator.wakeLock.request('screen');
         this.sentinel.addEventListener('release', () => {
+          this.sentinel = null;
           if (this.active && document.visibilityState === 'visible') {
             void this.enable();
           }
