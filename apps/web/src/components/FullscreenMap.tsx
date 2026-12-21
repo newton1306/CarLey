@@ -49,11 +49,61 @@ export function FullscreenMap({
   const currentStyleRef = useRef<'day' | 'night'>(isDark ? 'night' : 'day');
   const styleLoadedRef = useRef(false);
 
+  const latestRouteRef = useRef<ActiveRoute | null>(route);
+  latestRouteRef.current = route;
+  const onUserDragRef = useRef(onUserDrag);
+  onUserDragRef.current = onUserDrag;
+  const onSelectPoiRef = useRef(onSelectPoi);
+  onSelectPoiRef.current = onSelectPoi;
+
   // Heading & camera stability refs (prevents map spinning while parked or on noisy GPS)
   const stableBearingRef = useRef<number>(0);
+  const hasInitialHeadingRef = useRef<boolean>(false);
   const lastHeadingPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastCameraPosRef = useRef<{ lat: number; lng: number; bearing: number } | null>(null);
   const prevFollowRef = useRef<boolean>(followCar);
+  const prevPanelLayoutRef = useRef<{ left: boolean; right: boolean }>({
+    left: leftCardOpen,
+    right: rightCardOpen,
+  });
+
+  const syncRouteToMap = (map: maplibregl.Map, activeRoute: ActiveRoute | null) => {
+    try {
+      if (!map.getSource('active-route')) {
+        map.addSource('active-route', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        });
+        map.addLayer({
+          id: 'active-route-casing',
+          type: 'line',
+          source: 'active-route',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': '#1E3A8A', 'line-width': 10, 'line-opacity': 0.85 },
+        });
+        map.addLayer({
+          id: 'active-route-line',
+          type: 'line',
+          source: 'active-route',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': '#3E6AE1', 'line-width': 5.5, 'line-opacity': 0.98 },
+        });
+      }
+
+      const src = map.getSource('active-route') as maplibregl.GeoJSONSource | undefined;
+      if (!src) return;
+      if (!activeRoute) {
+        src.setData({ type: 'FeatureCollection', features: [] });
+      } else {
+        src.setData({
+          type: 'FeatureCollection',
+          features: [{ type: 'Feature', properties: {}, geometry: activeRoute.geometry }],
+        });
+      }
+    } catch (err) {
+      console.warn('Route layer sync deferred until style ready:', err);
+    }
+  };
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -73,35 +123,16 @@ export function FullscreenMap({
 
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
 
-    const handleDragStart = () => onUserDrag();
+    const handleDragStart = () => onUserDragRef.current();
     map.on('dragstart', handleDragStart);
     map.on('wheel', handleDragStart);
-
-    const ensureRouteLayer = () => {
-      if (map.getSource('active-route')) return;
-      map.addSource('active-route', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-      map.addLayer({
-        id: 'active-route-casing',
-        type: 'line',
-        source: 'active-route',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#1E3A8A', 'line-width': 10, 'line-opacity': 0.85 },
-      });
-      map.addLayer({
-        id: 'active-route-line',
-        type: 'line',
-        source: 'active-route',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#3E6AE1', 'line-width': 5.5, 'line-opacity': 0.98 },
-      });
-    };
+    map.on('error', (ev) => {
+      console.warn('MapLibre warning:', ev.error?.message ?? ev);
+    });
 
     map.on('style.load', () => {
       styleLoadedRef.current = true;
-      ensureRouteLayer();
+      syncRouteToMap(map, latestRouteRef.current);
     });
 
     const el = document.createElement('div');
@@ -128,6 +159,7 @@ export function FullscreenMap({
       map.remove();
       mapRef.current = null;
       carMarkerRef.current = null;
+      styleLoadedRef.current = false;
     };
   }, []);
 
@@ -154,15 +186,31 @@ export function FullscreenMap({
     const speedKmh = gps.speedKmh ?? 0;
     const lastHeadingPt = lastHeadingPosRef.current;
     const movedForHeading = lastHeadingPt ? haversineDistanceMeters(lastHeadingPt, currentPt) : 0;
+    const validRawHeading =
+      typeof gps.heading === 'number' &&
+      Number.isFinite(gps.heading) &&
+      gps.heading >= 0 &&
+      gps.heading <= 360
+        ? gps.heading
+        : null;
 
     if (speedKmh >= 5 && movedForHeading >= 6) {
       const candidateBearing =
-        typeof gps.heading === 'number' && !Number.isNaN(gps.heading)
-          ? gps.heading
+        validRawHeading !== null
+          ? validRawHeading
           : computeBearing(lastHeadingPt!, currentPt);
-      stableBearingRef.current = smoothAngle(stableBearingRef.current, candidateBearing, 0.45);
+      if (!hasInitialHeadingRef.current) {
+        stableBearingRef.current = candidateBearing;
+        hasInitialHeadingRef.current = true;
+      } else {
+        stableBearingRef.current = smoothAngle(stableBearingRef.current, candidateBearing, 0.45);
+      }
       lastHeadingPosRef.current = currentPt;
     } else if (!lastHeadingPt) {
+      if (validRawHeading !== null && !hasInitialHeadingRef.current) {
+        stableBearingRef.current = validRawHeading;
+        hasInitialHeadingRef.current = true;
+      }
       lastHeadingPosRef.current = currentPt;
     }
 
@@ -170,6 +218,11 @@ export function FullscreenMap({
 
     const justReEnabledFollow = followCar && !prevFollowRef.current;
     prevFollowRef.current = followCar;
+
+    const panelChanged =
+      prevPanelLayoutRef.current.left !== leftCardOpen ||
+      prevPanelLayoutRef.current.right !== rightCardOpen;
+    prevPanelLayoutRef.current = { left: leftCardOpen, right: rightCardOpen };
 
     if (!followCar) return;
 
@@ -179,7 +232,7 @@ export function FullscreenMap({
       ? Math.abs(shortestAngleDiff(prevCam.bearing, stableBearingRef.current))
       : Infinity;
 
-    if (justReEnabledFollow || movedCam >= 2 || bearingDelta >= 3) {
+    if (justReEnabledFollow || panelChanged || movedCam >= 2 || bearingDelta >= 3) {
       lastCameraPosRef.current = {
         lat: gps.lat,
         lng: gps.lng,
@@ -205,21 +258,10 @@ export function FullscreenMap({
     const map = mapRef.current;
     if (!map) return;
 
-    const applyRoute = () => {
-      const src = map.getSource('active-route') as maplibregl.GeoJSONSource | undefined;
-      if (!src) return;
-      if (!route) {
-        src.setData({ type: 'FeatureCollection', features: [] });
-      } else {
-        src.setData({
-          type: 'FeatureCollection',
-          features: [{ type: 'Feature', properties: {}, geometry: route.geometry }],
-        });
-      }
-    };
-
-    if (styleLoadedRef.current) applyRoute();
-    else map.once('style.load', applyRoute);
+    if (styleLoadedRef.current || map.isStyleLoaded()) {
+      styleLoadedRef.current = true;
+      syncRouteToMap(map, route);
+    }
 
     if (destMarkerRef.current) {
       destMarkerRef.current.remove();
@@ -233,7 +275,7 @@ export function FullscreenMap({
         .setLngLat([route.destination.lng, route.destination.lat])
         .addTo(map);
     }
-  }, [route, isDark]);
+  }, [route]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -267,19 +309,19 @@ export function FullscreenMap({
       btn.style.cssText =
         'padding:4px 8px;border-radius:9999px;background:#10b981;color:#fff;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.35);cursor:pointer;white-space:nowrap;';
       btn.textContent = poi.name.slice(0, 18);
-      btn.onclick = () => onSelectPoi?.(poi);
+      btn.onclick = () => onSelectPoiRef.current?.(poi);
 
       const marker = new maplibregl.Marker({ element: btn })
         .setLngLat([poi.lng, poi.lat])
         .addTo(map);
       poiMarkersRef.current.push(marker);
     }
-  }, [pois, onSelectPoi]);
+  }, [pois]);
 
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-0 w-screen h-screen"
+      className={`fixed inset-0 z-0 w-screen h-[100dvh] ${isDark ? 'bg-[#14161A]' : 'bg-[#E9ECEF]'}`}
       aria-label="Fullscreen Navigation Map"
     />
   );

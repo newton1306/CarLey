@@ -92,7 +92,7 @@ export function applyMusicAction(
       if (!target) return state;
       const nextQueue = state.queue.filter((t) => t.id !== action.trackId);
       const nextHistory = state.playback.currentTrack
-        ? [...state.history.slice(-19), state.playback.currentTrack]
+        ? [...state.history.slice(-19), dataSafeClone(state.playback.currentTrack)]
         : state.history;
 
       return {
@@ -100,7 +100,7 @@ export function applyMusicAction(
         queue: nextQueue,
         history: nextHistory,
         playback: {
-          currentTrack: target,
+          currentTrack: dataSafeClone(target),
           isPlaying: true,
           updatedAt: now,
         },
@@ -117,6 +117,8 @@ export function applyMusicAction(
             playback: { currentTrack: first, isPlaying: true, updatedAt: now },
           };
         }
+        // Do not flip isPlaying to true if there is no track to play
+        if (!state.playback.currentTrack) return state;
         return {
           ...state,
           playback: { ...state.playback, isPlaying: true, updatedAt: now },
@@ -129,6 +131,7 @@ export function applyMusicAction(
         };
       }
       if (action.action === 'sync_state' && typeof action.isPlaying === 'boolean') {
+        if (!state.playback.currentTrack && action.isPlaying) return state;
         if (state.playback.isPlaying === action.isPlaying) return state;
         return {
           ...state,
@@ -172,4 +175,8 @@ export function applyMusicAction(
       return state;
     }
   }
+}
+
+function dataSafeClone(track: QueueTrack): QueueTrack {
+  return { ...track, votedBy: [...track.votedBy] };
 }

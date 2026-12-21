@@ -4,6 +4,7 @@ import {
   CloudLightning,
   CloudRain,
   Compass,
+  Download,
   Moon,
   QrCode,
   Smartphone,
@@ -29,6 +30,8 @@ interface TopHudBarProps {
   connectedCount: number;
   audioUnlocked: boolean;
   voiceEnabled: boolean;
+  swUpdateAvailable?: boolean;
+  onApplySwUpdate?: () => void;
   onUnlockAudio: () => void;
   onToggleVoice: () => void;
   onCycleTheme: () => void;
@@ -38,10 +41,10 @@ interface TopHudBarProps {
 }
 
 function WeatherGlyph({ code }: { code: number }) {
-  if (code === 0) return <Sun className="w-3.5 h-3.5 text-amber-400" />;
-  if (code <= 48) return <Cloud className="w-3.5 h-3.5 opacity-70" />;
-  if (code <= 82) return <CloudRain className="w-3.5 h-3.5 text-[#3E6AE1]" />;
-  return <CloudLightning className="w-3.5 h-3.5 text-amber-400" />;
+  if (code === 0) return <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
+  if (code <= 48) return <Cloud className="w-3.5 h-3.5 opacity-70 shrink-0" />;
+  if (code <= 82) return <CloudRain className="w-3.5 h-3.5 text-[#3E6AE1] shrink-0" />;
+  return <CloudLightning className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
 }
 
 export function TopHudBar({
@@ -55,6 +58,8 @@ export function TopHudBar({
   connectedCount,
   audioUnlocked,
   voiceEnabled,
+  swUpdateAvailable,
+  onApplySwUpdate,
   onUnlockAudio,
   onToggleVoice,
   onCycleTheme,
@@ -85,28 +90,28 @@ export function TopHudBar({
     : 'hover:bg-black/[0.06] text-[#393C41]';
 
   return (
-    <header className="pointer-events-none shrink-0 flex items-center justify-between gap-3 w-full">
+    <header className="relative z-10 pointer-events-none shrink-0 flex items-center justify-between gap-2 sm:gap-3 w-full">
       {/* Left: Minimal Tesla Status Cluster */}
       <div
-        className={`pointer-events-auto h-10 px-3.5 rounded-xl border backdrop-blur-2xl shadow-sm flex items-center gap-3 text-xs font-semibold ${surfaceCls}`}
+        className={`pointer-events-auto min-w-0 h-10 px-2.5 sm:px-3.5 rounded-xl border backdrop-blur-2xl shadow-sm flex items-center gap-2 sm:gap-3 text-xs font-semibold ${surfaceCls}`}
       >
-        <span className="text-sm font-bold tabular-nums tracking-tight">{timeStr}</span>
+        <span className="text-sm font-bold tabular-nums tracking-tight shrink-0">{timeStr}</span>
 
         {weather && (
           <>
-            <span className="opacity-20">|</span>
-            <div className="flex items-center gap-1.5">
+            <span className="opacity-20 shrink-0">|</span>
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <WeatherGlyph code={weather.weatherCode} />
               <span className="tabular-nums">{weather.tempC}°C</span>
             </div>
           </>
         )}
 
-        <span className="opacity-20">|</span>
+        <span className="opacity-20 shrink-0">|</span>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
           <Compass
-            className={`w-3.5 h-3.5 ${
+            className={`w-3.5 h-3.5 shrink-0 ${
               gpsSource === 'phone'
                 ? 'text-emerald-500'
                 : gpsSource === 'ipad'
@@ -114,7 +119,7 @@ export function TopHudBar({
                 : 'text-amber-500'
             }`}
           />
-          <span>
+          <span className="truncate whitespace-nowrap max-w-[130px] sm:max-w-[200px]">
             {gpsSource === 'phone'
               ? `${t.phoneGps}${gpsDeviceName ? `: ${gpsDeviceName}` : ''}`
               : gpsSource === 'ipad'
@@ -126,15 +131,29 @@ export function TopHudBar({
 
       {/* Right: Disciplined Utility Segmented Controls */}
       <div
-        className={`pointer-events-auto h-10 px-1.5 rounded-xl border backdrop-blur-2xl shadow-sm flex items-center gap-1 text-xs font-semibold ${surfaceCls}`}
+        className={`pointer-events-auto shrink-0 h-10 px-1 sm:px-1.5 rounded-xl border backdrop-blur-2xl shadow-sm flex items-center gap-0.5 sm:gap-1 text-xs font-semibold ${surfaceCls}`}
       >
+        {swUpdateAvailable && onApplySwUpdate && (
+          <button
+            type="button"
+            onClick={onApplySwUpdate}
+            title={t.swUpdateReady}
+            aria-label={t.swUpdateReady}
+            className="h-7 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap shrink-0 transition"
+          >
+            <Download className="w-3 h-3" />
+            <span className="hidden md:inline">{t.swUpdateNow}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onOpenDevicesTab}
-          className={`h-7 px-2.5 rounded-lg flex items-center gap-1.5 transition ${subtleBtnCls}`}
+          aria-label={`${t.connectedDevices} (${connectedCount})`}
+          className={`h-7 px-2 sm:px-2.5 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition ${subtleBtnCls}`}
         >
           <span
-            className={`w-1.5 h-1.5 rounded-full ${
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               hubStatus === 'ready'
                 ? 'bg-emerald-500'
                 : hubStatus === 'connecting'
@@ -142,7 +161,7 @@ export function TopHudBar({
                 : 'bg-red-500'
             }`}
           />
-          <Smartphone className="w-3.5 h-3.5" />
+          <Smartphone className="w-3.5 h-3.5 shrink-0" />
           <span className="tabular-nums">{connectedCount}</span>
         </button>
 
@@ -151,7 +170,8 @@ export function TopHudBar({
         <button
           type="button"
           onClick={audioUnlocked ? onToggleVoice : onUnlockAudio}
-          className={`h-7 px-2.5 rounded-lg flex items-center gap-1.5 transition ${
+          aria-label={audioUnlocked ? t.audioReady : t.unlockAudio}
+          className={`h-7 px-2 sm:px-2.5 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition ${
             !audioUnlocked
               ? 'bg-[#3E6AE1] text-white'
               : voiceEnabled
@@ -160,20 +180,21 @@ export function TopHudBar({
           }`}
         >
           {voiceEnabled || !audioUnlocked ? (
-            <Volume2 className="w-3.5 h-3.5" />
+            <Volume2 className="w-3.5 h-3.5 shrink-0" />
           ) : (
-            <VolumeX className="w-3.5 h-3.5" />
+            <VolumeX className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span className="hidden sm:inline">{audioUnlocked ? t.audioReady : t.unlockAudio}</span>
+          <span className="hidden md:inline">{audioUnlocked ? t.audioReady : t.unlockAudio}</span>
         </button>
 
         <button
           type="button"
           onClick={onCycleTheme}
-          className={`h-7 px-2.5 rounded-lg flex items-center gap-1.5 transition ${subtleBtnCls}`}
+          aria-label="Toggle theme mode"
+          className={`h-7 px-2 sm:px-2.5 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition ${subtleBtnCls}`}
         >
-          {isDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-          <span>
+          {isDark ? <Moon className="w-3.5 h-3.5 shrink-0" /> : <Sun className="w-3.5 h-3.5 shrink-0" />}
+          <span className="hidden sm:inline">
             {themeMode === 'auto' ? t.themeAuto : themeMode === 'day' ? t.themeDay : t.themeNight}
           </span>
         </button>
@@ -181,7 +202,8 @@ export function TopHudBar({
         <button
           type="button"
           onClick={onToggleLang}
-          className={`h-7 px-2 rounded-lg font-bold transition ${subtleBtnCls}`}
+          aria-label="Toggle language"
+          className={`h-7 px-2 rounded-lg font-bold whitespace-nowrap transition ${subtleBtnCls}`}
         >
           {lang.toUpperCase()}
         </button>
@@ -189,9 +211,10 @@ export function TopHudBar({
         <button
           type="button"
           onClick={onOpenQr}
-          className="h-7 px-3 rounded-lg bg-[#3E6AE1] hover:bg-[#3457B2] text-white flex items-center gap-1.5 font-semibold transition active:scale-95"
+          aria-label={t.pairPhone}
+          className="h-7 px-2.5 sm:px-3 rounded-lg bg-[#3E6AE1] hover:bg-[#3457B2] text-white flex items-center gap-1.5 font-semibold whitespace-nowrap transition active:scale-95"
         >
-          <QrCode className="w-3.5 h-3.5" />
+          <QrCode className="w-3.5 h-3.5 shrink-0" />
           <span>QR</span>
         </button>
       </div>

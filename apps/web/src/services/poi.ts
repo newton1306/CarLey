@@ -23,10 +23,11 @@ export async function fetchNearbyPois(
   center: LatLng,
   category: PoiCategory,
   lang: 'th' | 'en',
-  radiusMeters = 5000
+  radiusMeters = 5000,
+  signal?: AbortSignal
 ): Promise<PoiResult[]> {
   const query = `
-    [out:json][timeout:12];
+    [out:json][timeout:10];
     (
       node["amenity"="${category}"](around:${radiusMeters},${center.lat},${center.lng});
       way["amenity"="${category}"](around:${radiusMeters},${center.lat},${center.lng});
@@ -34,11 +35,23 @@ export async function fetchNearbyPois(
     out center 20;
   `;
 
-  const resp = await fetch('https://overpass-api.de/api/interpreter', {
-    method: 'POST',
-    body: `data=${encodeURIComponent(query)}`,
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Overpass timeout')), 10000);
+  const onExternalAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  let resp: Response;
+  try {
+    resp = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      body: `data=${encodeURIComponent(query)}`,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
 
   if (!resp.ok) throw new Error(`Overpass error ${resp.status}`);
   const data = (await resp.json()) as {

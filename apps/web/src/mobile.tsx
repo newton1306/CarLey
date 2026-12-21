@@ -1,17 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MobileCompanionPage } from './pages/MobileCompanionPage';
+import { useSwUpdate } from './services/pwaUpdate';
 import { DEFAULT_LOCKED_ROOM, loadPairedRoom } from './services/storage';
 import './index.css';
-
-if ('serviceWorker' in navigator) {
-  let refreshing = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) return;
-    refreshing = true;
-    window.location.reload();
-  });
-}
 
 function getRoomFromLocation(): string {
   const searchParams = new URLSearchParams(window.location.search);
@@ -29,8 +21,19 @@ function getRoomFromLocation(): string {
 
 const roomId = getRoomFromLocation();
 
+function MobileRoot() {
+  const { swUpdateReady, applySwUpdate } = useSwUpdate();
+  return (
+    <MobileCompanionPage
+      roomId={roomId}
+      swUpdateReady={swUpdateReady}
+      onApplySwUpdate={applySwUpdate}
+    />
+  );
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <MobileCompanionPage roomId={roomId} />
+    <MobileRoot />
   </StrictMode>
 );
