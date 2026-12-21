@@ -4,6 +4,7 @@ import {
   Compass,
   ExternalLink,
   ListMusic,
+  Monitor,
   Navigation,
   Pause,
   Play,
@@ -26,21 +27,48 @@ import { PhonePeerClient } from '../services/peerSync';
 import {
   detectDefaultDeviceName,
   getOrCreateClientId,
+  loadMobileGpsSharing,
   saveDeviceName,
+  saveDeviceRolePref,
+  saveMobileGpsSharing,
+  savePairedRoom,
 } from '../services/storage';
 import { wakeLockController } from '../services/wakeLock';
 import { searchYouTubeTracks, type YouTubeTrackCandidate } from '../services/youtube';
 
 type MobileTab = 'music' | 'nav' | 'devices';
 
-export function MobileCompanionPage({ roomId }: { roomId: string }) {
+const SNAPSHOT_CACHE_KEY = 'cardash_mobile_snapshot_v1';
+const TAB_CACHE_KEY = 'cardash_mobile_tab_v1';
+
+export function MobileCompanionPage({
+  roomId,
+  onSwitchToIpad,
+}: {
+  roomId: string;
+  onSwitchToIpad?: () => void;
+}) {
   const deviceId = useMemo(() => getOrCreateClientId(), []);
   const [deviceName, setDeviceName] = useState(() => detectDefaultDeviceName());
-  const [gpsSharing, setGpsSharing] = useState(false);
+  const [gpsSharing, setGpsSharing] = useState(() => loadMobileGpsSharing());
 
   const [connStatus, setConnStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'kicked'>('connecting');
-  const [snapshot, setSnapshot] = useState<HubSnapshot | null>(null);
-  const [activeTab, setActiveTab] = useState<MobileTab>('music');
+  const [snapshot, setSnapshot] = useState<HubSnapshot | null>(() => {
+    try {
+      const raw = localStorage.getItem(SNAPSHOT_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as HubSnapshot) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [activeTab, setActiveTab] = useState<MobileTab>(() => {
+    try {
+      const raw = localStorage.getItem(TAB_CACHE_KEY);
+      return raw === 'nav' || raw === 'devices' ? raw : 'music';
+    } catch {
+      return 'music';
+    }
+  });
 
   // GPS local readout
   const [localGps, setLocalGps] = useState<GpsPayload | null>(null);
@@ -63,9 +91,27 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
   const identityRef = useRef({ deviceName, gpsSharing });
   identityRef.current = { deviceName, gpsSharing };
 
+  // Remember mobile role + locked room so Add to Home Screen always opens directly into this room
+  useEffect(() => {
+    saveDeviceRolePref('mobile');
+    savePairedRoom(roomId);
+  }, [roomId]);
+
   useEffect(() => {
     saveDeviceName(deviceName);
   }, [deviceName]);
+
+  useEffect(() => {
+    saveMobileGpsSharing(gpsSharing);
+  }, [gpsSharing]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TAB_CACHE_KEY, activeTab);
+    } catch {
+      // Ignore
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     const client = new PhonePeerClient(
@@ -74,7 +120,14 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
       () => identityRef.current,
       {
         onStatus: (s) => setConnStatus(s),
-        onSnapshot: (snap) => setSnapshot(snap),
+        onSnapshot: (snap) => {
+          setSnapshot(snap);
+          try {
+            localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(snap));
+          } catch {
+            // Ignore
+          }
+        },
       }
     );
     clientRef.current = client;
@@ -85,7 +138,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
     };
   }, [roomId, deviceId]);
 
-  // Real GPS Watcher when user enables GPS sharing
+  // Real GPS Watcher (auto-starts because gpsSharing defaults to true / remembered)
   useEffect(() => {
     clientRef.current?.send({
       type: 'phone:gps_toggle',
@@ -128,7 +181,7 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
           if (speedKmh === null && dtSec > 0.3 && dist < 500) {
             speedKmh = (dist / dtSec) * 3.6;
           }
-          if (heading === null && dist > 3) {
+          if (heading === null && speedKmh !== null && speedKmh >= 5 && dist >= 6) {
             heading = computeBearing(prev, { lat, lng });
           }
         }
@@ -202,32 +255,44 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
           </div>
         </div>
 
-        <span
-          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 shrink-0 ${
-            connStatus === 'connected'
-              ? 'bg-emerald-500/15 text-emerald-400'
-              : connStatus === 'kicked'
-              ? 'bg-red-500/15 text-red-400'
-              : 'bg-amber-500/15 text-amber-400'
-          }`}
-        >
+        <div className="flex items-center gap-1.5">
+          {onSwitchToIpad && (
+            <button
+              type="button"
+              onClick={onSwitchToIpad}
+              title="Switch to iPad Mode"
+              className="p-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#8E939E]"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+            </button>
+          )}
           <span
-            className={`w-1.5 h-1.5 rounded-full ${
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 shrink-0 ${
               connStatus === 'connected'
-                ? 'bg-emerald-400'
+                ? 'bg-emerald-500/15 text-emerald-400'
                 : connStatus === 'kicked'
-                ? 'bg-red-400'
-                : 'bg-amber-400'
+                ? 'bg-red-500/15 text-red-400'
+                : 'bg-amber-500/15 text-amber-400'
             }`}
-          />
-          <span>
-            {connStatus === 'connected'
-              ? 'Connected'
-              : connStatus === 'kicked'
-              ? 'Disconnected'
-              : 'Connecting...'}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                connStatus === 'connected'
+                  ? 'bg-emerald-400'
+                  : connStatus === 'kicked'
+                  ? 'bg-red-400'
+                  : 'bg-amber-400'
+              }`}
+            />
+            <span>
+              {connStatus === 'connected'
+                ? 'Connected'
+                : connStatus === 'kicked'
+                ? 'Disconnected'
+                : 'Connecting...'}
+            </span>
           </span>
-        </span>
+        </div>
       </header>
 
       {/* Device Name + Live Hub Telemetry */}
@@ -255,7 +320,8 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
           <div>
             <div className="text-[10px] text-[#8E939E]">ความเร็วรถ</div>
             <div className="text-lg font-semibold tabular-nums">
-              {Math.round(snapshot?.speedKmh ?? 0)} <span className="text-[10px] text-[#8E939E]">km/h</span>
+              {Math.round(snapshot?.speedKmh ?? 0)}{' '}
+              <span className="text-[10px] text-[#8E939E]">km/h</span>
             </div>
           </div>
           <div>
@@ -292,7 +358,9 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
               ? gpsError
               : gpsSharing && localGps
               ? `${Math.round(localGps.speedKmh ?? 0)} km/h · ±${Math.round(localGps.accuracy)} m`
-              : 'เปิดสวิตช์นี้บนเครื่องที่วางหน้ารถ/แชร์ Hotspot'}
+              : gpsSharing
+              ? 'กำลังจับสัญญาณ GPS มือถือ...'
+              : 'ปิดการส่ง GPS (ใช้ควบคุมเพลง/นำทางอย่างเดียว)'}
           </div>
         </div>
         <button
@@ -343,7 +411,6 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
       {/* Tab 1: Collaborative YouTube Music */}
       {activeTab === 'music' && (
         <div className="flex flex-col gap-3">
-          {/* Now Playing + Remote Transport Controls */}
           <div className="rounded-2xl bg-[#181B21] border border-white/[0.08] p-3.5 flex flex-col gap-2.5">
             <div className="flex items-center gap-3">
               {snapshot?.playback.currentTrack ? (
@@ -408,7 +475,6 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
             </div>
           </div>
 
-          {/* Search or Paste YouTube / YT Music Link */}
           <form onSubmit={handleSongSearch} className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#8E939E]" />
@@ -486,7 +552,6 @@ export function MobileCompanionPage({ roomId }: { roomId: string }) {
             </div>
           )}
 
-          {/* Queue */}
           <div className="flex flex-col gap-1.5">
             <div className="text-[11px] font-semibold text-[#8E939E]">
               คิวถัดไป ({snapshot?.queue.length ?? 0})

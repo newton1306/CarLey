@@ -22,13 +22,21 @@ import { fetchRoute, type ActiveRoute, type PlaceSuggestion } from '../services/
 import { IpadPeerHub } from '../services/peerSync';
 import { fetchNearbyPois, type PoiCategory, type PoiResult } from '../services/poi';
 import {
-  generateRoomCode,
   getOrCreateClientId,
   loadFavorites,
+  loadLastGps,
   loadParkingSpot,
+  loadPersistedMusicState,
+  loadPersistedRoute,
+  loadPersistedTrip,
   loadSettings,
+  saveDeviceRolePref,
   saveFavorites,
+  saveLastGps,
   saveParkingSpot,
+  savePersistedMusicState,
+  savePersistedRoute,
+  savePersistedTrip,
   saveSettings,
   type ParkingSpot,
   type SavedPlace,
@@ -50,20 +58,23 @@ export function DashboardPage() {
   const [qrOpen, setQrOpen] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
 
-  // Real GPS Sources only (no demo mode)
+  // Real GPS Sources (Phone GPS primary, iPad GPS fallback, lastKnown for refresh continuity)
+  const [lastKnownGps] = useState<GpsPayload | null>(() => loadLastGps());
   const [ipadGps, setIpadGps] = useState<GpsPayload | null>(null);
   const [phoneGpsMap, setPhoneGpsMap] = useState<Record<string, GpsPayload>>({});
   const [activeGpsDeviceId, setActiveGpsDeviceId] = useState<string | null>(null);
   const [followCar, setFollowCar] = useState(true);
 
-  // Multi-Device PeerJS WebRTC Hub
+  // Multi-Device PeerJS WebRTC Hub + persisted music state
   const [hubStatus, setHubStatus] = useState<'connecting' | 'ready' | 'error'>('connecting');
   const [devices, setDevices] = useState<ConnectedPhoneDevice[]>([]);
-  const [musicState, setMusicState] = useState<MusicState>(() => createInitialMusicState());
+  const [musicState, setMusicState] = useState<MusicState>(
+    () => loadPersistedMusicState() ?? createInitialMusicState()
+  );
   const hubRef = useRef<IpadPeerHub | null>(null);
 
-  // Navigation State
-  const [route, setRoute] = useState<ActiveRoute | null>(null);
+  // Navigation State (persisted across refresh)
+  const [route, setRoute] = useState<ActiveRoute | null>(() => loadPersistedRoute());
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [rerouting, setRerouting] = useState(false);
   const lastSpokenStepRef = useRef<number>(-1);
@@ -74,21 +85,31 @@ export function DashboardPage() {
   const [pois, setPois] = useState<PoiResult[]>([]);
   const [activePoiCat, setActivePoiCat] = useState<PoiCategory | null>(null);
 
-  // Trip Computer
-  const [trip, setTrip] = useState<TripStats>(() => ({
-    distanceMeters: 0,
-    startedAt: Date.now(),
-    maxSpeedKmh: 0,
-    avgSpeedKmh: 0,
-  }));
+  // Trip Computer (persisted across refresh)
+  const [trip, setTrip] = useState<TripStats>(() => loadPersistedTrip());
   const prevTripPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastOverspeedBeepRef = useRef<number>(0);
+
+  useEffect(() => {
+    saveDeviceRolePref('ipad');
+  }, []);
 
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
 
-  // Ref for remote nav destination command handler
+  useEffect(() => {
+    savePersistedMusicState(musicState);
+  }, [musicState]);
+
+  useEffect(() => {
+    savePersistedRoute(route);
+  }, [route]);
+
+  useEffect(() => {
+    savePersistedTrip(trip);
+  }, [trip]);
+
   const startRouteRef = useRef<(dest: PlaceSuggestion) => Promise<void>>(async () => {});
 
   // Start iPad PeerJS Hub
@@ -97,7 +118,6 @@ export function DashboardPage() {
       onStatus: (status) => setHubStatus(status),
       onDevicesChange: (nextDevices) => {
         setDevices(nextDevices);
-        // Auto-select first GPS-sharing phone if no phone is currently pinned
         setActiveGpsDeviceId((curr) => {
           if (curr && nextDevices.some((d) => d.deviceId === curr && d.gpsSharing)) {
             return curr;
@@ -153,7 +173,7 @@ export function DashboardPage() {
     };
   }, [settings.roomId]);
 
-  // iPad Geolocation Watcher (baseline real GPS)
+  // iPad Geolocation Watcher (automatic fallback when connected to internet without phone GPS)
   useEffect(() => {
     if (!('geolocation' in navigator)) return;
     const watchId = navigator.geolocation.watchPosition(
@@ -169,35 +189,37 @@ export function DashboardPage() {
           heading: pos.coords.heading ?? null,
           accuracy: pos.coords.accuracy,
           altitude: pos.coords.altitude,
-          timestamp: pos.timestamp,
+          timestamp: pos.timestamp || Date.now(),
         });
       },
       () => {
         // Wait for GPS lock
       },
-      { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
   }, []);
 
-  // Select Active Real GPS Source (Pinned Phone GPS > iPad GPS > Waiting)
+  // Select Active Real GPS Source:
+  // 1) Primary: Connected Phone GPS (fresh within 15s)
+  // 2) Fallback: iPad's own network/GPS geolocation
   const { activeGps, gpsSource, gpsDeviceName } = useMemo<{
     activeGps: GpsPayload | null;
     gpsSource: GpsSourceKind;
     gpsDeviceName?: string;
   }>(() => {
+    const now = Date.now();
     if (activeGpsDeviceId) {
       const phoneGps = phoneGpsMap[activeGpsDeviceId];
       const dev = devices.find((d) => d.deviceId === activeGpsDeviceId);
-      if (phoneGps && Date.now() - phoneGps.timestamp < 20000) {
+      if (phoneGps && now - phoneGps.timestamp < 15000) {
         return { activeGps: phoneGps, gpsSource: 'phone', gpsDeviceName: dev?.deviceName };
       }
     }
-    // Check any other phone actively streaming GPS
     for (const dev of devices) {
       if (!dev.gpsSharing) continue;
       const g = phoneGpsMap[dev.deviceId];
-      if (g && Date.now() - g.timestamp < 20000) {
+      if (g && now - g.timestamp < 15000) {
         return { activeGps: g, gpsSource: 'phone', gpsDeviceName: dev.deviceName };
       }
     }
@@ -207,12 +229,18 @@ export function DashboardPage() {
     return { activeGps: null, gpsSource: 'waiting' };
   }, [activeGpsDeviceId, phoneGpsMap, devices, ipadGps]);
 
+  useEffect(() => {
+    if (activeGps) saveLastGps(activeGps);
+  }, [activeGps]);
+
+  const mapGps = activeGps ?? lastKnownGps;
+
   const currentPos = useMemo(
     () => ({
-      lat: activeGps?.lat ?? DEFAULT_CENTER.lat,
-      lng: activeGps?.lng ?? DEFAULT_CENTER.lng,
+      lat: mapGps?.lat ?? DEFAULT_CENTER.lat,
+      lng: mapGps?.lng ?? DEFAULT_CENTER.lng,
     }),
-    [activeGps?.lat, activeGps?.lng]
+    [mapGps?.lat, mapGps?.lng]
   );
 
   const speedKmh = activeGps?.speedKmh ?? 0;
@@ -356,7 +384,6 @@ export function DashboardPage() {
     };
   }, [route, currentStepIndex]);
 
-  // Broadcast HubSnapshot to ALL connected phones whenever hub state updates
   useEffect(() => {
     hubRef.current?.broadcastSnapshot({
       hubId: settings.roomId,
@@ -440,7 +467,7 @@ export function DashboardPage() {
       <FullscreenMap
         isDark={isDark}
         gps={
-          activeGps ?? {
+          mapGps ?? {
             ...DEFAULT_CENTER,
             speedKmh: 0,
             heading: 0,
@@ -511,7 +538,9 @@ export function DashboardPage() {
             trip={trip}
             onResetTrip={() => {
               prevTripPosRef.current = null;
-              setTrip({ distanceMeters: 0, startedAt: Date.now(), maxSpeedKmh: 0, avgSpeedKmh: 0 });
+              const reset = { distanceMeters: 0, startedAt: Date.now(), maxSpeedKmh: 0, avgSpeedKmh: 0 };
+              setTrip(reset);
+              savePersistedTrip(reset);
             }}
             route={route}
             currentStepIndex={currentStepIndex}
@@ -583,7 +612,7 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Unified Phone Pairing QR Modal */}
+      {/* Unified Locked-Room Pairing QR Modal */}
       <QrSyncModal
         open={qrOpen}
         roomId={settings.roomId}
@@ -591,7 +620,7 @@ export function DashboardPage() {
         hubStatus={hubStatus}
         connectedCount={devices.length}
         onClose={() => setQrOpen(false)}
-        onRegenerateRoom={() => setSettings((s) => ({ ...s, roomId: generateRoomCode() }))}
+        onChangeRoom={(roomId) => setSettings((s) => ({ ...s, roomId }))}
       />
     </main>
   );

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
-import type { GpsPayload } from '@car-dash/shared';
+import { computeBearing, haversineDistanceMeters, type GpsPayload } from '@car-dash/shared';
 import { DEFAULT_CENTER, MAP_STYLES } from '../config';
 import type { ActiveRoute } from '../services/navigation';
 import type { PoiResult } from '../services/poi';
@@ -17,6 +17,15 @@ interface FullscreenMapProps {
   leftCardOpen: boolean;
   rightCardOpen: boolean;
   onSelectPoi?: (poi: PoiResult) => void;
+}
+
+function shortestAngleDiff(fromDeg: number, toDeg: number): number {
+  return ((toDeg - fromDeg + 540) % 360) - 180;
+}
+
+function smoothAngle(prevDeg: number, targetDeg: number, alpha = 0.35): number {
+  const diff = shortestAngleDiff(prevDeg, targetDeg);
+  return (prevDeg + diff * alpha + 360) % 360;
 }
 
 export function FullscreenMap({
@@ -40,7 +49,12 @@ export function FullscreenMap({
   const currentStyleRef = useRef<'day' | 'night'>(isDark ? 'night' : 'day');
   const styleLoadedRef = useRef(false);
 
-  // Initialize MapLibre once
+  // Heading & camera stability refs (prevents map spinning while parked or on noisy GPS)
+  const stableBearingRef = useRef<number>(0);
+  const lastHeadingPosRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastCameraPosRef = useRef<{ lat: number; lng: number; bearing: number } | null>(null);
+  const prevFollowRef = useRef<boolean>(followCar);
+
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
@@ -53,7 +67,7 @@ export function FullscreenMap({
       center: [gps?.lng ?? DEFAULT_CENTER.lng, gps?.lat ?? DEFAULT_CENTER.lat],
       zoom: 15.5,
       pitch: 45,
-      bearing: gps?.heading ?? 0,
+      bearing: 0,
       attributionControl: false,
     });
 
@@ -67,32 +81,21 @@ export function FullscreenMap({
       if (map.getSource('active-route')) return;
       map.addSource('active-route', {
         type: 'geojson',
-        data: {
-          type: 'FeatureCollection',
-          features: [],
-        },
+        data: { type: 'FeatureCollection', features: [] },
       });
       map.addLayer({
         id: 'active-route-casing',
         type: 'line',
         source: 'active-route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#0369a1',
-          'line-width': 11,
-          'line-opacity': 0.85,
-        },
+        paint: { 'line-color': '#1E3A8A', 'line-width': 10, 'line-opacity': 0.85 },
       });
       map.addLayer({
         id: 'active-route-line',
         type: 'line',
         source: 'active-route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#38bdf8',
-          'line-width': 6,
-          'line-opacity': 0.95,
-        },
+        paint: { 'line-color': '#3E6AE1', 'line-width': 5.5, 'line-opacity': 0.98 },
       });
     };
 
@@ -101,13 +104,11 @@ export function FullscreenMap({
       ensureRouteLayer();
     });
 
-    // Build custom car navigation puck element
     const el = document.createElement('div');
-    el.className = 'relative flex items-center justify-center w-12 h-12';
+    el.className = 'relative flex items-center justify-center w-11 h-11';
     el.innerHTML = `
-      <div style="position:absolute;inset:0;border-radius:9999px;background:rgba(56,189,248,0.28);animation:ping 2s cubic-bezier(0,0,0.2,1) infinite;"></div>
-      <div style="width:36px;height:36px;border-radius:9999px;background:#0284c7;border:3px solid #fff;box-shadow:0 4px 16px rgba(2,132,199,0.7);display:flex;align-items:center;justify-content:center;">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="#ffffff">
+      <div style="width:34px;height:34px;border-radius:9999px;background:#3E6AE1;border:2.5px solid #fff;box-shadow:0 4px 14px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="#ffffff">
           <path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/>
         </svg>
       </div>
@@ -130,7 +131,6 @@ export function FullscreenMap({
     };
   }, []);
 
-  // Switch Day / Night OpenFreeMap style dynamically
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -141,35 +141,66 @@ export function FullscreenMap({
     map.setStyle(MAP_STYLES[nextKey]);
   }, [isDark]);
 
-  // Update car marker position & smooth follow camera with dynamic card padding
+  // Stabilized GPS marker & camera follow
   useEffect(() => {
     const map = mapRef.current;
     const marker = carMarkerRef.current;
     if (!map || !marker || !gps) return;
 
+    const currentPt = { lat: gps.lat, lng: gps.lng };
     marker.setLngLat([gps.lng, gps.lat]);
-    if (typeof gps.heading === 'number' && !Number.isNaN(gps.heading)) {
-      marker.setRotation(gps.heading);
+
+    // Only update bearing when vehicle is genuinely moving (>= 5 km/h AND >= 6m displacement)
+    const speedKmh = gps.speedKmh ?? 0;
+    const lastHeadingPt = lastHeadingPosRef.current;
+    const movedForHeading = lastHeadingPt ? haversineDistanceMeters(lastHeadingPt, currentPt) : 0;
+
+    if (speedKmh >= 5 && movedForHeading >= 6) {
+      const candidateBearing =
+        typeof gps.heading === 'number' && !Number.isNaN(gps.heading)
+          ? gps.heading
+          : computeBearing(lastHeadingPt!, currentPt);
+      stableBearingRef.current = smoothAngle(stableBearingRef.current, candidateBearing, 0.45);
+      lastHeadingPosRef.current = currentPt;
+    } else if (!lastHeadingPt) {
+      lastHeadingPosRef.current = currentPt;
     }
 
-    if (followCar) {
+    marker.setRotation(stableBearingRef.current);
+
+    const justReEnabledFollow = followCar && !prevFollowRef.current;
+    prevFollowRef.current = followCar;
+
+    if (!followCar) return;
+
+    const prevCam = lastCameraPosRef.current;
+    const movedCam = prevCam ? haversineDistanceMeters(prevCam, currentPt) : Infinity;
+    const bearingDelta = prevCam
+      ? Math.abs(shortestAngleDiff(prevCam.bearing, stableBearingRef.current))
+      : Infinity;
+
+    if (justReEnabledFollow || movedCam >= 2 || bearingDelta >= 3) {
+      lastCameraPosRef.current = {
+        lat: gps.lat,
+        lng: gps.lng,
+        bearing: stableBearingRef.current,
+      };
       map.easeTo({
         center: [gps.lng, gps.lat],
-        bearing: typeof gps.heading === 'number' && !Number.isNaN(gps.heading) ? gps.heading : map.getBearing(),
-        pitch: 50,
+        bearing: stableBearingRef.current,
+        pitch: 48,
         zoom: Math.max(map.getZoom(), 15.8),
         padding: {
-          left: leftCardOpen ? 290 : 20,
-          right: rightCardOpen ? 310 : 20,
-          top: 90,
-          bottom: 24,
+          left: leftCardOpen ? 330 : 20,
+          right: rightCardOpen ? 340 : 20,
+          top: 64,
+          bottom: 20,
         },
-        duration: 750,
+        duration: 700,
       });
     }
   }, [gps, followCar, leftCardOpen, rightCardOpen]);
 
-  // Sync active route GeoJSON & destination pin
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -182,22 +213,13 @@ export function FullscreenMap({
       } else {
         src.setData({
           type: 'FeatureCollection',
-          features: [
-            {
-              type: 'Feature',
-              properties: {},
-              geometry: route.geometry,
-            },
-          ],
+          features: [{ type: 'Feature', properties: {}, geometry: route.geometry }],
         });
       }
     };
 
-    if (styleLoadedRef.current) {
-      applyRoute();
-    } else {
-      map.once('style.load', applyRoute);
-    }
+    if (styleLoadedRef.current) applyRoute();
+    else map.once('style.load', applyRoute);
 
     if (destMarkerRef.current) {
       destMarkerRef.current.remove();
@@ -206,14 +228,13 @@ export function FullscreenMap({
 
     if (route) {
       const destEl = document.createElement('div');
-      destEl.innerHTML = `<div style="width:28px;height:28px;border-radius:9999px;background:#ef4444;border:3px solid #fff;box-shadow:0 4px 12px rgba(239,68,68,0.6);"></div>`;
+      destEl.innerHTML = `<div style="width:24px;height:24px;border-radius:9999px;background:#ef4444;border:3px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,0.45);"></div>`;
       destMarkerRef.current = new maplibregl.Marker({ element: destEl })
         .setLngLat([route.destination.lng, route.destination.lat])
         .addTo(map);
     }
   }, [route, isDark]);
 
-  // Sync parking pin
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -225,14 +246,13 @@ export function FullscreenMap({
 
     if (parkingSpot) {
       const pEl = document.createElement('div');
-      pEl.innerHTML = `<div style="width:30px;height:30px;border-radius:8px;background:#f59e0b;color:#0f172a;font-weight:800;font-size:16px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,0.4);">P</div>`;
+      pEl.innerHTML = `<div style="width:28px;height:28px;border-radius:8px;background:#f59e0b;color:#111317;font-weight:800;font-size:15px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,0.4);">P</div>`;
       parkingMarkerRef.current = new maplibregl.Marker({ element: pEl })
         .setLngLat([parkingSpot.lng, parkingSpot.lat])
         .addTo(map);
     }
   }, [parkingSpot]);
 
-  // Sync nearby POI markers
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;

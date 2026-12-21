@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Check, Copy, RefreshCw, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Smartphone, X } from 'lucide-react';
 import type { Language } from '../i18n';
 
 interface QrSyncModalProps {
@@ -10,7 +10,7 @@ interface QrSyncModalProps {
   hubStatus: 'connecting' | 'ready' | 'error';
   connectedCount: number;
   onClose: () => void;
-  onRegenerateRoom: () => void;
+  onChangeRoom: (nextRoom: string) => void;
 }
 
 export function QrSyncModal({
@@ -20,9 +20,10 @@ export function QrSyncModal({
   hubStatus,
   connectedCount,
   onClose,
-  onRegenerateRoom,
+  onChangeRoom,
 }: QrSyncModalProps) {
   const [copied, setCopied] = useState(false);
+  const [roomDraft, setRoomDraft] = useState(roomId);
 
   if (!open) return null;
 
@@ -78,33 +79,23 @@ export function QrSyncModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onRegenerateRoom}
-              title="New Room Code"
-              className="p-2 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         <div className="flex flex-col items-center text-center">
           <div className="p-4 bg-white rounded-2xl mb-4">
-            <QRCodeSVG value={mobileUrl} size={210} level="M" />
+            <QRCodeSVG value={mobileUrl} size={200} level="M" />
           </div>
           <p className="text-xs text-[#A3A7B0] leading-relaxed mb-4 max-w-xs">
             {lang === 'th'
-              ? 'สแกนด้วยมือถือได้พร้อมกันหลายเครื่อง ทุกเครื่องจะเห็นหน้าควบคุมเดียวกัน (ส่ง GPS, เพิ่มเพลง YouTube, หรือสั่งนำทางไปที่ iPad)'
-              : 'Scan from any number of phones. Every phone shares the same companion controls: GPS sharing, YouTube queue, and remote navigation.'}
+              ? 'ห้องนี้ถูกล็อคไว้ถาวร หลังสแกนบนมือถือแล้วสามารถกด "Add to Home Screen" เพื่อเปิดซ้ำได้ทันทีโดยไม่ต้องสแกนใหม่'
+              : 'This room is locked permanently. After opening on your phone, tap Add to Home Screen to reconnect anytime.'}
           </p>
           <button
             type="button"
@@ -114,6 +105,30 @@ export function QrSyncModal({
             {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
             <span>{copied ? 'Copied Link' : lang === 'th' ? 'คัดลอกลิงก์มือถือ' : 'Copy Companion Link'}</span>
           </button>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = roomDraft.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+              if (clean.length >= 3) onChangeRoom(clean);
+            }}
+            className="w-full flex items-center gap-2 mt-3 pt-3 border-t border-white/10"
+          >
+            <input
+              type="text"
+              value={roomDraft}
+              onChange={(e) => setRoomDraft(e.target.value.toUpperCase())}
+              maxLength={12}
+              placeholder="Room Code"
+              className="flex-1 h-9 px-3 rounded-lg bg-black/40 border border-white/10 text-xs font-mono uppercase outline-none focus:border-[#3E6AE1]"
+            />
+            <button
+              type="submit"
+              className="h-9 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold"
+            >
+              {lang === 'th' ? 'ตั้งรหัสห้อง' : 'Set Room'}
+            </button>
+          </form>
         </div>
       </div>
     </div>

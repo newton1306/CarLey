@@ -14,7 +14,7 @@ const ICE_SERVERS: RTCIceServer[] = [
 ];
 
 export function getHubPeerId(roomId: string): string {
-  return `cardash-hub-${roomId.trim().toUpperCase()}`;
+  return `cardash-newton1306-${roomId.trim().toUpperCase()}`;
 }
 
 export function detectPlatform(): DevicePlatform {
@@ -31,7 +31,7 @@ export interface IpadHubCallbacks {
 }
 
 /**
- * Star-topology WebRTC Hub running inside the iPad PWA (zero backend required).
+ * Star-topology WebRTC Hub running inside the iPad PWA.
  */
 export class IpadPeerHub {
   private peer: Peer | null = null;
@@ -41,12 +41,26 @@ export class IpadPeerHub {
   private retryCount = 0;
   private retryTimer: number | null = null;
   private lastSnapshot: HubSnapshot | null = null;
+  private staleTimer: number | null = null;
 
   constructor(private roomId: string, private callbacks: IpadHubCallbacks) {}
 
   start(): void {
     this.destroyed = false;
     this.initPeer();
+    this.staleTimer = window.setInterval(() => {
+      const now = Date.now();
+      let changed = false;
+      for (const [id, conn] of this.connections.entries()) {
+        const dev = this.devices.get(id);
+        if (!conn.open && dev && now - dev.lastSeenAt > 15000) {
+          this.connections.delete(id);
+          this.devices.delete(id);
+          changed = true;
+        }
+      }
+      if (changed) this.emitDevices();
+    }, 5000);
   }
 
   private initPeer(): void {
@@ -70,34 +84,34 @@ export class IpadPeerHub {
     });
 
     peer.on('disconnected', () => {
-      if (!this.destroyed && !peer.destroyed) {
-        this.callbacks.onStatus('connecting');
-        window.setTimeout(() => {
-          if (!this.destroyed && !peer.destroyed && peer.disconnected) {
-            try {
-              peer.reconnect();
-            } catch {
-              // Fallback to full re-init
-            }
+      if (this.destroyed || peer.destroyed) return;
+      // Quietly reconnect signaling without tearing down open WebRTC DataChannels
+      window.setTimeout(() => {
+        if (!this.destroyed && !peer.destroyed && peer.disconnected) {
+          try {
+            peer.reconnect();
+          } catch {
+            // Ignore
           }
-        }, 1500);
-      }
+        }
+      }, 1500);
     });
 
     peer.on('error', (err: { type?: string; message?: string }) => {
       if (this.destroyed) return;
-      if (err.type === 'unavailable-id' && this.retryCount < 4) {
-        // Old Safari tab may still be releasing the ID on PeerJS cloud; retry cleanly
+      if (err.type === 'unavailable-id' && this.retryCount < 6) {
         this.retryCount++;
         try {
           peer.destroy();
         } catch {
           // Ignore
         }
-        this.retryTimer = window.setTimeout(() => this.initPeer(), 1600);
+        this.retryTimer = window.setTimeout(() => this.initPeer(), 1800);
         return;
       }
-      this.callbacks.onStatus('error', err.message || err.type || 'Peer error');
+      if (this.connections.size === 0) {
+        this.callbacks.onStatus('error', err.message || err.type || 'Peer error');
+      }
     });
   }
 
@@ -105,7 +119,6 @@ export class IpadPeerHub {
     let boundDeviceId = conn.peer;
 
     conn.on('open', () => {
-      // Send initial snapshot if we already have one
       if (this.lastSnapshot) {
         this.sendToConn(conn, { type: 'hub:snapshot', snapshot: this.lastSnapshot });
       }
@@ -118,14 +131,20 @@ export class IpadPeerHub {
       if (msg.type === 'ping') {
         this.sendToConn(conn, { type: 'pong', ts: msg.ts });
         const dev = this.devices.get(boundDeviceId);
-        if (dev) {
-          dev.lastSeenAt = Date.now();
-        }
+        if (dev) dev.lastSeenAt = Date.now();
         return;
       }
 
       if (msg.type === 'phone:hello') {
         boundDeviceId = msg.deviceId;
+        const previousConn = this.connections.get(boundDeviceId);
+        if (previousConn && previousConn !== conn) {
+          try {
+            previousConn.close();
+          } catch {
+            // Ignore
+          }
+        }
         this.connections.set(boundDeviceId, conn);
         this.devices.set(boundDeviceId, {
           deviceId: msg.deviceId,
@@ -137,6 +156,9 @@ export class IpadPeerHub {
           lastCommand: 'Connected',
         });
         this.emitDevices();
+        if (this.lastSnapshot) {
+          this.sendToConn(conn, { type: 'hub:snapshot', snapshot: this.lastSnapshot });
+        }
       } else {
         const dev = this.devices.get(boundDeviceId);
         if (dev) {
@@ -167,6 +189,8 @@ export class IpadPeerHub {
     });
 
     const cleanup = () => {
+      // CRITICAL: Only remove if this exact connection is still the active one for boundDeviceId
+      if (this.connections.get(boundDeviceId) !== conn) return;
       this.connections.delete(boundDeviceId);
       if (this.devices.delete(boundDeviceId)) {
         this.emitDevices();
@@ -214,15 +238,15 @@ export class IpadPeerHub {
     }
   }
 
-  getDevices(): ConnectedPhoneDevice[] {
-    return Array.from(this.devices.values());
-  }
-
   destroy(): void {
     this.destroyed = true;
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
+    }
+    if (this.staleTimer !== null) {
+      clearInterval(this.staleTimer);
+      this.staleTimer = null;
     }
     for (const conn of this.connections.values()) {
       try {
@@ -250,7 +274,9 @@ export interface PhonePeerCallbacks {
 }
 
 /**
- * Unified Mobile Companion WebRTC Client connecting directly to iPad Hub.
+ * Stable Mobile Companion WebRTC Client:
+ * - Never tears down a healthy open DataChannel on transient signaling errors.
+ * - Uses heartbeat pong timeout (18s) and visibility/online events to recover quickly.
  */
 export class PhonePeerClient {
   private peer: Peer | null = null;
@@ -258,7 +284,9 @@ export class PhonePeerClient {
   private destroyed = false;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private lastPongAt = 0;
   private kicked = false;
+  private isConnectingChannel = false;
 
   constructor(
     private roomId: string,
@@ -267,11 +295,26 @@ export class PhonePeerClient {
     private callbacks: PhonePeerCallbacks
   ) {}
 
+  private onResume = () => {
+    if (this.destroyed || this.kicked) return;
+    if (!this.conn || !this.conn.open) {
+      this.scheduleReconnect(200);
+    }
+  };
+
   connect(): void {
     this.destroyed = false;
     this.kicked = false;
     this.callbacks.onStatus('connecting');
 
+    document.addEventListener('visibilitychange', this.onResume);
+    window.addEventListener('online', this.onResume);
+
+    this.initPeer();
+  }
+
+  private initPeer(): void {
+    if (this.destroyed || this.kicked) return;
     const peer = new Peer({
       debug: 0,
       config: { iceServers: ICE_SERVERS },
@@ -283,39 +326,60 @@ export class PhonePeerClient {
     });
 
     peer.on('disconnected', () => {
-      if (!this.destroyed && !this.kicked && !peer.destroyed) {
-        this.callbacks.onStatus('disconnected');
-        try {
-          peer.reconnect();
-        } catch {
-          this.scheduleReconnect();
+      if (this.destroyed || this.kicked || peer.destroyed) return;
+      // Do NOT disrupt an already-open WebRTC DataChannel! Just silently reconnect signaling.
+      window.setTimeout(() => {
+        if (!this.destroyed && !peer.destroyed && peer.disconnected) {
+          try {
+            peer.reconnect();
+          } catch {
+            if (!this.conn?.open) this.scheduleReconnect(2000);
+          }
         }
-      }
+      }, 1200);
     });
 
     peer.on('error', (err: { type?: string; message?: string }) => {
       if (this.destroyed || this.kicked) return;
-      this.callbacks.onStatus('disconnected', err.message || err.type);
-      this.scheduleReconnect();
+      // Ignore non-fatal signaling errors if our DataChannel is already open & healthy!
+      if (this.conn?.open) return;
+
+      this.isConnectingChannel = false;
+      this.callbacks.onStatus('connecting', err.message || err.type);
+      this.scheduleReconnect(2500);
     });
   }
 
   private openDataChannel(): void {
     if (this.destroyed || this.kicked || !this.peer || this.peer.destroyed) return;
-    if (this.conn) {
-      try {
-        this.conn.close();
-      } catch {
-        // Ignore
-      }
-    }
+    if (this.conn?.open || this.isConnectingChannel) return;
 
+    this.isConnectingChannel = true;
     this.callbacks.onStatus('connecting');
+
     const conn = this.peer.connect(getHubPeerId(this.roomId), { reliable: true });
     this.conn = conn;
 
+    // Timeout if WebRTC handshake hangs > 8s
+    const handshakeTimeout = window.setTimeout(() => {
+      if (!conn.open && this.conn === conn && !this.destroyed) {
+        this.isConnectingChannel = false;
+        try {
+          conn.close();
+        } catch {
+          // Ignore
+        }
+        this.scheduleReconnect(2000);
+      }
+    }, 8000);
+
     conn.on('open', () => {
+      clearTimeout(handshakeTimeout);
+      if (this.conn !== conn) return;
+      this.isConnectingChannel = false;
+      this.lastPongAt = Date.now();
       this.callbacks.onStatus('connected');
+
       const id = this.getIdentity();
       this.send({
         type: 'phone:hello',
@@ -330,6 +394,7 @@ export class PhonePeerClient {
     conn.on('data', (raw) => {
       const msg = raw as HubToPhoneMessage;
       if (!msg || typeof msg !== 'object') return;
+      this.lastPongAt = Date.now();
       if (msg.type === 'hub:snapshot') {
         this.callbacks.onSnapshot(msg.snapshot);
       } else if (msg.type === 'hub:kicked') {
@@ -339,28 +404,36 @@ export class PhonePeerClient {
       }
     });
 
-    conn.on('close', () => {
+    const handleClose = () => {
+      clearTimeout(handshakeTimeout);
+      if (this.conn !== conn) return;
+      this.isConnectingChannel = false;
       this.stopPing();
       if (!this.destroyed && !this.kicked) {
         this.callbacks.onStatus('disconnected');
-        this.scheduleReconnect();
+        this.scheduleReconnect(2000);
       }
-    });
+    };
 
-    conn.on('error', () => {
-      this.stopPing();
-      if (!this.destroyed && !this.kicked) {
-        this.callbacks.onStatus('disconnected');
-        this.scheduleReconnect();
-      }
-    });
+    conn.on('close', handleClose);
+    conn.on('error', handleClose);
   }
 
   private startPing(): void {
     this.stopPing();
     this.pingTimer = window.setInterval(() => {
+      if (!this.conn || !this.conn.open) return;
+      if (Date.now() - this.lastPongAt > 20000) {
+        // Dead channel -> close and reconnect cleanly
+        try {
+          this.conn.close();
+        } catch {
+          // Ignore
+        }
+        return;
+      }
       this.send({ type: 'ping', ts: Date.now() });
-    }, 15000);
+    }, 5000);
   }
 
   private stopPing(): void {
@@ -370,21 +443,23 @@ export class PhonePeerClient {
     }
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(delayMs = 2500): void {
     if (this.destroyed || this.kicked) return;
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = window.setTimeout(() => {
+      if (this.destroyed || this.kicked) return;
+      if (this.conn?.open) return;
       if (this.peer && !this.peer.destroyed && this.peer.open) {
         this.openDataChannel();
-      } else if (!this.destroyed) {
+      } else {
         try {
           this.peer?.destroy();
         } catch {
           // Ignore
         }
-        this.connect();
+        this.initPeer();
       }
-    }, 2800);
+    }, delayMs);
   }
 
   send(msg: PhoneToHubMessage): boolean {
@@ -399,6 +474,8 @@ export class PhonePeerClient {
 
   destroy(): void {
     this.destroyed = true;
+    document.removeEventListener('visibilitychange', this.onResume);
+    window.removeEventListener('online', this.onResume);
     this.stopPing();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
