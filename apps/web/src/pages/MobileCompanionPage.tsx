@@ -83,10 +83,17 @@ export function MobileCompanionPage({
     }
   });
 
+  // Track visualViewport height so iOS keyboard smoothly shrinks scroll area without hiding top header
+  const [viewportHeight, setViewportHeight] = useState<number | null>(() =>
+    typeof window !== 'undefined' && window.visualViewport ? window.visualViewport.height : null
+  );
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
   const [localGps, setLocalGps] = useState<GpsPayload | null>(null);
   const [localWeather, setLocalWeather] = useState<WeatherInfo | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const prevPosRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
 
   // Music search
   const [songQuery, setSongQuery] = useState('');
@@ -103,6 +110,36 @@ export function MobileCompanionPage({
   const clientRef = useRef<PhonePeerClient | null>(null);
   const identityRef = useRef({ deviceName, gpsSharing });
   identityRef.current = { deviceName, gpsSharing };
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const baselineHeight = Math.max(window.innerHeight, vv.height);
+    const syncViewport = () => {
+      setViewportHeight(vv.height);
+      setKeyboardOpen(baselineHeight - vv.height > 140);
+      // Prevent iOS Safari from shifting the outer document upward when focusing an input
+      if (window.scrollY !== 0 || vv.offsetTop !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    return () => {
+      vv.removeEventListener('resize', syncViewport);
+      vv.removeEventListener('scroll', syncViewport);
+    };
+  }, []);
+
+  const handleInputFocus = (el: HTMLElement) => {
+    window.setTimeout(() => {
+      window.scrollTo(0, 0);
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 180);
+  };
 
   useEffect(() => {
     saveDeviceRolePref('mobile');
@@ -133,7 +170,6 @@ export function MobileCompanionPage({
     }
   }, [activeTab]);
 
-  // Fetch local sun status via Open-Meteo if available (for standalone sun theme sync)
   useEffect(() => {
     const lat = localGps?.lat ?? 13.7563;
     const lng = localGps?.lng ?? 100.5018;
@@ -148,7 +184,6 @@ export function MobileCompanionPage({
     };
   }, [Math.round((localGps?.lat ?? 13.75) * 10), Math.round((localGps?.lng ?? 100.5) * 10)]);
 
-  // Resolve Day/Night theme following sun (Hub snapshot -> local Open-Meteo -> clock)
   const isDark = useMemo(() => {
     if (themeMode === 'night') return true;
     if (themeMode === 'day') return false;
@@ -158,9 +193,9 @@ export function MobileCompanionPage({
     return hr < 6 || hr >= 18;
   }, [themeMode, snapshot?.isDark, localWeather]);
 
-  // Sync status-bar & body background color smoothly
   useEffect(() => {
     const bg = isDark ? '#111317' : '#F4F5F7';
+    document.documentElement.style.backgroundColor = bg;
     document.body.style.backgroundColor = bg;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', bg);
@@ -294,6 +329,9 @@ export function MobileCompanionPage({
   const isMyGpsActiveOnHub = snapshot?.activeGpsDeviceId === deviceId;
 
   const pageBg = isDark ? 'bg-[#111317] text-[#F4F5F7]' : 'bg-[#F4F5F7] text-[#171A20]';
+  const headerBg = isDark
+    ? 'bg-[#111317]/95 border-white/[0.08]'
+    : 'bg-[#F4F5F7]/95 border-black/[0.08]';
   const cardCls = isDark
     ? 'bg-[#181B21] border-white/[0.08]'
     : 'bg-white border-black/[0.08] shadow-xs';
@@ -308,9 +346,15 @@ export function MobileCompanionPage({
   const activeTabCls = isDark ? 'bg-[#2A2D35] text-white shadow-xs' : 'bg-[#F4F5F7] text-[#171A20] shadow-xs';
 
   return (
-    <div className={`min-h-screen flex flex-col max-w-lg mx-auto p-4 pb-8 gap-3.5 transition-colors ${pageBg}`}>
-      {/* Header */}
-      <header className="flex items-center justify-between gap-2">
+    <div
+      style={{ height: viewportHeight ? `${viewportHeight}px` : '100dvh' }}
+      className={`w-full max-w-lg mx-auto flex flex-col overflow-hidden transition-colors ${pageBg}`}
+    >
+      {/* Safe-Area Pinned Top Header (never buried under notch or pushed offscreen by keyboard) */}
+      <header
+        style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
+        className={`shrink-0 px-4 pb-3 border-b backdrop-blur-xl flex items-center justify-between gap-2 z-20 ${headerBg}`}
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-[#3E6AE1]/15 text-[#3E6AE1] flex items-center justify-center shrink-0">
             <Smartphone className="w-5 h-5" />
@@ -374,413 +418,427 @@ export function MobileCompanionPage({
         </div>
       </header>
 
-      {/* Device Name + Live Hub Telemetry */}
-      <section className={`rounded-2xl border p-3.5 flex flex-col gap-3 ${cardCls}`}>
-        <div className="flex items-center gap-2">
-          <span className={`text-xs shrink-0 ${mutedCls}`}>ชื่อเครื่อง:</span>
-          <input
-            type="text"
-            value={deviceName}
-            maxLength={24}
-            onChange={(e) => setDeviceName(e.target.value)}
-            onBlur={() =>
-              clientRef.current?.send({
-                type: 'phone:rename',
-                deviceId,
-                deviceName: deviceName.trim() || 'Mobile Device',
-              })
-            }
-            className={`flex-1 min-w-0 border rounded-lg px-2.5 py-1.5 text-xs font-semibold outline-none focus:border-[#3E6AE1] ${inputCls}`}
-          />
-        </div>
-
-        <div className={`grid grid-cols-3 gap-2 pt-2.5 border-t text-center ${dividerCls}`}>
-          <div>
-            <div className={`text-[10px] ${mutedCls}`}>ความเร็วรถ</div>
-            <div className="text-lg font-semibold tabular-nums">
-              {Math.round(snapshot?.speedKmh ?? 0)}{' '}
-              <span className={`text-[10px] ${mutedCls}`}>km/h</span>
-            </div>
-          </div>
-          <div>
-            <div className={`text-[10px] ${mutedCls}`}>ปลายทาง</div>
-            <div className="text-xs font-semibold truncate mt-1">
-              {snapshot?.destinationName || '—'}
-            </div>
-          </div>
-          <div>
-            <div className={`text-[10px] ${mutedCls}`}>ถึงใน</div>
-            <div className="text-xs font-semibold tabular-nums mt-1">
-              {snapshot?.destinationName
-                ? `${formatDistance(snapshot.remainingMeters, 'th')} · ${formatDuration(snapshot.remainingSeconds, 'th')}`
-                : '—'}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* GPS Sharing Switch */}
-      <section className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 ${cardCls}`}>
-        <div className="min-w-0">
+      {/* Scrollable Body Area (shrinks smoothly when keyboard opens) */}
+      <div
+        ref={scrollAreaRef}
+        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 20px)' }}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pt-3 flex flex-col gap-3"
+      >
+        {/* Device Name + Live Hub Telemetry (compact telemetry when keyboard open) */}
+        <section className={`rounded-2xl border p-3.5 flex flex-col gap-3 shrink-0 ${cardCls}`}>
           <div className="flex items-center gap-2">
-            <Compass className={`w-4 h-4 ${gpsSharing ? 'text-emerald-500' : mutedCls}`} />
-            <span className="text-xs font-bold">ส่ง GPS จากเครื่องนี้ไปที่ iPad</span>
-            {isMyGpsActiveOnHub && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
-                Active
-              </span>
-            )}
+            <span className={`text-xs shrink-0 ${mutedCls}`}>ชื่อเครื่อง:</span>
+            <input
+              type="text"
+              value={deviceName}
+              maxLength={24}
+              onFocus={(e) => handleInputFocus(e.currentTarget)}
+              onChange={(e) => setDeviceName(e.target.value)}
+              onBlur={() =>
+                clientRef.current?.send({
+                  type: 'phone:rename',
+                  deviceId,
+                  deviceName: deviceName.trim() || 'Mobile Device',
+                })
+              }
+              className={`flex-1 min-w-0 border rounded-lg px-2.5 py-1.5 text-base font-semibold outline-none focus:border-[#3E6AE1] ${inputCls}`}
+            />
           </div>
-          <div className={`text-[11px] mt-0.5 ${mutedCls}`}>
-            {gpsError
-              ? gpsError
-              : gpsSharing && localGps
-              ? `${Math.round(localGps.speedKmh ?? 0)} km/h · ±${Math.round(localGps.accuracy)} m`
-              : gpsSharing
-              ? 'กำลังจับสัญญาณ GPS มือถือ...'
-              : 'ปิดการส่ง GPS (ใช้ควบคุมเพลง/นำทางอย่างเดียว)'}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => setGpsSharing((v) => !v)}
-          className={`h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 transition ${
-            gpsSharing ? 'bg-emerald-600 text-white' : subtleBtnCls
-          }`}
-        >
-          {gpsSharing ? 'ON' : 'OFF'}
-        </button>
-      </section>
 
-      {/* Unified Segmented Navigation Tabs */}
-      <div className={`grid grid-cols-3 p-1 rounded-xl border ${cardCls}`}>
-        <button
-          type="button"
-          onClick={() => setActiveTab('music')}
-          className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
-            activeTab === 'music' ? activeTabCls : mutedCls
-          }`}
-        >
-          <ListMusic className="w-3.5 h-3.5" />
-          <span>เพลง</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('nav')}
-          className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
-            activeTab === 'nav' ? activeTabCls : mutedCls
-          }`}
-        >
-          <Navigation className="w-3.5 h-3.5" />
-          <span>นำทาง</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('devices')}
-          className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
-            activeTab === 'devices' ? activeTabCls : mutedCls
-          }`}
-        >
-          <Users className="w-3.5 h-3.5" />
-          <span>เครื่อง ({snapshot?.devices.length ?? 0})</span>
-        </button>
-      </div>
-
-      {/* Tab 1: Collaborative YouTube Music */}
-      {activeTab === 'music' && (
-        <div className="flex flex-col gap-3">
-          <div className={`rounded-2xl border p-3.5 flex flex-col gap-2.5 ${cardCls}`}>
-            <div className="flex items-center gap-3">
-              {snapshot?.playback.currentTrack ? (
-                <img
-                  src={snapshot.playback.currentTrack.thumbnail}
-                  alt=""
-                  className="w-14 h-10 rounded-lg object-cover shrink-0"
-                />
-              ) : (
-                <div className={`w-14 h-10 rounded-lg flex items-center justify-center shrink-0 ${subtleBtnCls}`}>
-                  <ListMusic className={`w-4 h-4 ${mutedCls}`} />
+          {!keyboardOpen && (
+            <div className={`grid grid-cols-3 gap-2 pt-2.5 border-t text-center ${dividerCls}`}>
+              <div>
+                <div className={`text-[10px] ${mutedCls}`}>ความเร็วรถ</div>
+                <div className="text-lg font-semibold tabular-nums">
+                  {Math.round(snapshot?.speedKmh ?? 0)}{' '}
+                  <span className={`text-[10px] ${mutedCls}`}>km/h</span>
                 </div>
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-bold truncate">
-                  {snapshot?.playback.currentTrack?.title ?? 'ยังไม่มีเพลงที่เล่นอยู่'}
+              </div>
+              <div>
+                <div className={`text-[10px] ${mutedCls}`}>ปลายทาง</div>
+                <div className="text-xs font-semibold truncate mt-1">
+                  {snapshot?.destinationName || '—'}
                 </div>
-                <div className={`text-[11px] truncate ${mutedCls}`}>
-                  {snapshot?.playback.currentTrack
-                    ? `${snapshot.playback.currentTrack.artist} · ${snapshot.playback.currentTrack.addedBy}`
-                    : 'วางลิงก์ YouTube Music ด้านล่างเพื่อเปิด'}
+              </div>
+              <div>
+                <div className={`text-[10px] ${mutedCls}`}>ถึงใน</div>
+                <div className="text-xs font-semibold tabular-nums mt-1">
+                  {snapshot?.destinationName
+                    ? `${formatDistance(snapshot.remainingMeters, 'th')} · ${formatDuration(snapshot.remainingSeconds, 'th')}`
+                    : '—'}
                 </div>
               </div>
             </div>
+          )}
+        </section>
 
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  clientRef.current?.send({ type: 'music:control', action: 'prev', deviceName })
-                }
-                className={`h-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
-              >
-                <SkipBack className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  clientRef.current?.send({
-                    type: 'music:control',
-                    action: snapshot?.playback.isPlaying ? 'pause' : 'play',
-                    deviceName,
-                  })
-                }
-                className="h-9 rounded-xl bg-[#3E6AE1] text-white flex items-center justify-center"
-              >
-                {snapshot?.playback.isPlaying ? (
-                  <Pause className="w-4 h-4" />
-                ) : (
-                  <Play className="w-4 h-4" />
+        {/* GPS Sharing Switch (hidden while typing to maximize search/results room) */}
+        {!keyboardOpen && (
+          <section className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 shrink-0 ${cardCls}`}>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Compass className={`w-4 h-4 ${gpsSharing ? 'text-emerald-500' : mutedCls}`} />
+                <span className="text-xs font-bold">ส่ง GPS จากเครื่องนี้ไปที่ iPad</span>
+                {isMyGpsActiveOnHub && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
+                    Active
+                  </span>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  clientRef.current?.send({ type: 'music:control', action: 'next', deviceName })
-                }
-                className={`h-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
-              >
-                <SkipForward className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <form onSubmit={handleSongSearch} className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
-              <input
-                type="text"
-                value={songQuery}
-                onChange={(e) => setSongQuery(e.target.value)}
-                placeholder="วางลิงก์ YouTube Music หรือค้นหา..."
-                className={`w-full h-10 pl-9 pr-3 rounded-xl border text-xs font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
-              />
+              </div>
+              <div className={`text-[11px] mt-0.5 ${mutedCls}`}>
+                {gpsError
+                  ? gpsError
+                  : gpsSharing && localGps
+                  ? `${Math.round(localGps.speedKmh ?? 0)} km/h · ±${Math.round(localGps.accuracy)} m`
+                  : gpsSharing
+                  ? 'กำลังจับสัญญาณ GPS มือถือ...'
+                  : 'ปิดการส่ง GPS (ใช้ควบคุมเพลง/นำทางอย่างเดียว)'}
+              </div>
             </div>
             <button
-              type="submit"
-              disabled={songSearching}
-              className="h-10 px-4 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+              type="button"
+              onClick={() => setGpsSharing((v) => !v)}
+              className={`h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 transition ${
+                gpsSharing ? 'bg-emerald-600 text-white' : subtleBtnCls
+              }`}
             >
-              {songSearching ? '...' : 'เพิ่ม/ค้นหา'}
+              {gpsSharing ? 'ON' : 'OFF'}
             </button>
-          </form>
+          </section>
+        )}
 
-          <a
-            href="https://music.youtube.com"
-            target="_blank"
-            rel="noreferrer"
-            className="text-[11px] text-[#3E6AE1] flex items-center gap-1 self-end"
+        {/* Unified Segmented Navigation Tabs */}
+        <div className={`grid grid-cols-3 p-1 rounded-xl border shrink-0 ${cardCls}`}>
+          <button
+            type="button"
+            onClick={() => setActiveTab('music')}
+            className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
+              activeTab === 'music' ? activeTabCls : mutedCls
+            }`}
           >
-            <ExternalLink className="w-3 h-3" />
-            <span>เปิด YouTube Music เพื่อคัดลอกลิงก์เพลง</span>
-          </a>
+            <ListMusic className="w-3.5 h-3.5" />
+            <span>เพลง</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('nav')}
+            className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
+              activeTab === 'nav' ? activeTabCls : mutedCls
+            }`}
+          >
+            <Navigation className="w-3.5 h-3.5" />
+            <span>นำทาง</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('devices')}
+            className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
+              activeTab === 'devices' ? activeTabCls : mutedCls
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>เครื่อง ({snapshot?.devices.length ?? 0})</span>
+          </button>
+        </div>
 
-          {songResults.length > 0 && (
+        {/* Tab 1: Collaborative YouTube Music */}
+        {activeTab === 'music' && (
+          <div className="flex flex-col gap-3">
+            <form onSubmit={handleSongSearch} className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
+                <input
+                  type="text"
+                  value={songQuery}
+                  onFocus={(e) => handleInputFocus(e.currentTarget)}
+                  onChange={(e) => setSongQuery(e.target.value)}
+                  placeholder="วางลิงก์ YouTube Music หรือค้นหา..."
+                  className={`w-full h-11 pl-9 pr-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={songSearching}
+                className="h-11 px-4 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+              >
+                {songSearching ? '...' : 'เพิ่ม/ค้นหา'}
+              </button>
+            </form>
+
+            <a
+              href="https://music.youtube.com"
+              target="_blank"
+              rel="noreferrer"
+              className="text-[11px] text-[#3E6AE1] flex items-center gap-1 self-end"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>เปิด YouTube Music เพื่อคัดลอกลิงก์เพลง</span>
+            </a>
+
+            {songResults.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                {songResults.map((item) => {
+                  const added = addedIds.has(item.videoId);
+                  return (
+                    <div
+                      key={item.videoId}
+                      className={`flex items-center gap-2.5 p-2 rounded-xl border ${cardCls}`}
+                    >
+                      <img
+                        src={item.thumbnail}
+                        alt=""
+                        className="w-12 h-8 rounded-lg object-cover shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold truncate">{item.title}</div>
+                        <div className={`text-[10px] truncate ${mutedCls}`}>{item.artist}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clientRef.current?.send({
+                            type: 'music:add',
+                            track: {
+                              videoId: item.videoId,
+                              title: item.title,
+                              artist: item.artist,
+                              thumbnail: item.thumbnail,
+                              durationSec: item.durationSec,
+                              addedBy: deviceName.trim() || 'Phone',
+                            },
+                            deviceName,
+                          });
+                          setAddedIds((s) => new Set(s).add(item.videoId));
+                        }}
+                        className={`h-8 px-3 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
+                          added ? 'bg-emerald-600/20 text-emerald-500' : 'bg-[#3E6AE1] text-white'
+                        }`}
+                      >
+                        {added ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className={`rounded-2xl border p-3.5 flex flex-col gap-2.5 ${cardCls}`}>
+              <div className="flex items-center gap-3">
+                {snapshot?.playback.currentTrack ? (
+                  <img
+                    src={snapshot.playback.currentTrack.thumbnail}
+                    alt=""
+                    className="w-14 h-10 rounded-lg object-cover shrink-0"
+                  />
+                ) : (
+                  <div className={`w-14 h-10 rounded-lg flex items-center justify-center shrink-0 ${subtleBtnCls}`}>
+                    <ListMusic className={`w-4 h-4 ${mutedCls}`} />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold truncate">
+                    {snapshot?.playback.currentTrack?.title ?? 'ยังไม่มีเพลงที่เล่นอยู่'}
+                  </div>
+                  <div className={`text-[11px] truncate ${mutedCls}`}>
+                    {snapshot?.playback.currentTrack
+                      ? `${snapshot.playback.currentTrack.artist} · ${snapshot.playback.currentTrack.addedBy}`
+                      : 'วางลิงก์ YouTube Music ด้านบนเพื่อเปิด'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    clientRef.current?.send({ type: 'music:control', action: 'prev', deviceName })
+                  }
+                  className={`h-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
+                >
+                  <SkipBack className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    clientRef.current?.send({
+                      type: 'music:control',
+                      action: snapshot?.playback.isPlaying ? 'pause' : 'play',
+                      deviceName,
+                    })
+                  }
+                  className="h-9 rounded-xl bg-[#3E6AE1] text-white flex items-center justify-center"
+                >
+                  {snapshot?.playback.isPlaying ? (
+                    <Pause className="w-4 h-4" />
+                  ) : (
+                    <Play className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    clientRef.current?.send({ type: 'music:control', action: 'next', deviceName })
+                  }
+                  className={`h-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
+                >
+                  <SkipForward className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
             <div className="flex flex-col gap-1.5">
-              {songResults.map((item) => {
-                const added = addedIds.has(item.videoId);
+              <div className={`text-[11px] font-semibold ${mutedCls}`}>
+                คิวถัดไป ({snapshot?.queue.length ?? 0})
+              </div>
+              {(snapshot?.queue ?? []).map((track) => {
+                const voted = track.votedBy.includes(deviceId);
                 return (
                   <div
-                    key={item.videoId}
+                    key={track.id}
                     className={`flex items-center gap-2.5 p-2 rounded-xl border ${cardCls}`}
                   >
                     <img
-                      src={item.thumbnail}
+                      src={track.thumbnail}
                       alt=""
                       className="w-12 h-8 rounded-lg object-cover shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold truncate">{item.title}</div>
-                      <div className={`text-[10px] truncate ${mutedCls}`}>{item.artist}</div>
+                      <div className="text-xs font-semibold truncate">{track.title}</div>
+                      <div className={`text-[10px] truncate ${mutedCls}`}>{track.addedBy}</div>
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={() =>
                         clientRef.current?.send({
-                          type: 'music:add',
-                          track: {
-                            videoId: item.videoId,
-                            title: item.title,
-                            artist: item.artist,
-                            thumbnail: item.thumbnail,
-                            durationSec: item.durationSec,
-                            addedBy: deviceName.trim() || 'Phone',
-                          },
-                          deviceName,
-                        });
-                        setAddedIds((s) => new Set(s).add(item.videoId));
-                      }}
-                      className={`h-8 px-3 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
-                        added ? 'bg-emerald-600/20 text-emerald-500' : 'bg-[#3E6AE1] text-white'
+                          type: 'music:vote',
+                          trackId: track.id,
+                          clientId: deviceId,
+                        })
+                      }
+                      className={`h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 shrink-0 ${
+                        voted ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
                       }`}
                     >
-                      {added ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                      <ThumbsUp className="w-3 h-3" />
+                      <span>{track.votes}</span>
                     </button>
                   </div>
                 );
               })}
             </div>
-          )}
-
-          <div className="flex flex-col gap-1.5">
-            <div className={`text-[11px] font-semibold ${mutedCls}`}>
-              คิวถัดไป ({snapshot?.queue.length ?? 0})
-            </div>
-            {(snapshot?.queue ?? []).map((track) => {
-              const voted = track.votedBy.includes(deviceId);
-              return (
-                <div
-                  key={track.id}
-                  className={`flex items-center gap-2.5 p-2 rounded-xl border ${cardCls}`}
-                >
-                  <img
-                    src={track.thumbnail}
-                    alt=""
-                    className="w-12 h-8 rounded-lg object-cover shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold truncate">{track.title}</div>
-                    <div className={`text-[10px] truncate ${mutedCls}`}>{track.addedBy}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      clientRef.current?.send({
-                        type: 'music:vote',
-                        trackId: track.id,
-                        clientId: deviceId,
-                      })
-                    }
-                    className={`h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 shrink-0 ${
-                      voted ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
-                    }`}
-                  >
-                    <ThumbsUp className="w-3 h-3" />
-                    <span>{track.votes}</span>
-                  </button>
-                </div>
-              );
-            })}
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Tab 2: Remote Destination Search -> Push to iPad */}
-      {activeTab === 'nav' && (
-        <div className="flex flex-col gap-3">
-          <form onSubmit={handlePlaceSearch} className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
-              <input
-                type="text"
-                value={placeQuery}
-                onChange={(e) => setPlaceQuery(e.target.value)}
-                placeholder="ค้นหาจุดหมายเพื่อส่งไปหน้าจอ iPad..."
-                className={`w-full h-10 pl-9 pr-3 rounded-xl border text-xs font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={placeSearching}
-              className="h-10 px-4 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold shrink-0"
-            >
-              {placeSearching ? '...' : 'ค้นหา'}
-            </button>
-          </form>
-
-          {snapshot?.destinationName && (
-            <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${cardCls}`}>
-              <div className="min-w-0">
-                <div className={`text-[10px] ${mutedCls}`}>กำลังนำทางบน iPad</div>
-                <div className="text-xs font-bold truncate">{snapshot.destinationName}</div>
+        {/* Tab 2: Remote Destination Search -> Push to iPad */}
+        {activeTab === 'nav' && (
+          <div className="flex flex-col gap-3">
+            <form onSubmit={handlePlaceSearch} className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
+                <input
+                  type="text"
+                  value={placeQuery}
+                  onFocus={(e) => handleInputFocus(e.currentTarget)}
+                  onChange={(e) => setPlaceQuery(e.target.value)}
+                  placeholder="ค้นหาจุดหมายเพื่อส่งไปหน้าจอ iPad..."
+                  className={`w-full h-11 pl-9 pr-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
+                />
               </div>
               <button
-                type="button"
-                onClick={() => clientRef.current?.send({ type: 'nav:cancel', deviceName })}
-                className="h-8 px-3 rounded-lg bg-red-600/15 text-red-500 text-xs font-semibold shrink-0"
+                type="submit"
+                disabled={placeSearching}
+                className="h-11 px-4 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold shrink-0"
               >
-                ยกเลิก
+                {placeSearching ? '...' : 'ค้นหา'}
               </button>
-            </div>
-          )}
+            </form>
 
-          <div className="flex flex-col gap-1.5">
-            {placeResults.map((p) => {
-              const sent = sentNavId === p.id;
-              return (
-                <div
-                  key={p.id}
-                  className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border ${cardCls}`}
+            {snapshot?.destinationName && (
+              <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${cardCls}`}>
+                <div className="min-w-0">
+                  <div className={`text-[10px] ${mutedCls}`}>กำลังนำทางบน iPad</div>
+                  <div className="text-xs font-bold truncate">{snapshot.destinationName}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => clientRef.current?.send({ type: 'nav:cancel', deviceName })}
+                  className="h-8 px-3 rounded-lg bg-red-600/15 text-red-500 text-xs font-semibold shrink-0"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold truncate">{p.name}</div>
-                    {p.subtitle && <div className={`text-[10px] truncate ${mutedCls}`}>{p.subtitle}</div>}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clientRef.current?.send({
-                        type: 'nav:set_destination',
-                        destination: {
-                          name: p.name,
-                          subtitle: p.subtitle,
-                          lat: p.lat,
-                          lng: p.lng,
-                          requestedBy: deviceName,
-                        },
-                      });
-                      setSentNavId(p.id);
-                    }}
-                    className={`h-8 px-3 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
-                      sent ? 'bg-emerald-600 text-white' : 'bg-[#3E6AE1] text-white'
-                    }`}
-                  >
-                    <Navigation className="w-3.5 h-3.5" />
-                    <span>{sent ? 'ส่งแล้ว' : 'นำทาง'}</span>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Tab 3: All Connected Devices */}
-      {activeTab === 'devices' && (
-        <div className="flex flex-col gap-2">
-          {(snapshot?.devices ?? []).map((dev) => (
-            <div
-              key={dev.deviceId}
-              className={`p-3 rounded-xl border flex items-center justify-between ${cardCls}`}
-            >
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  <span className="text-xs font-bold">
-                    {dev.deviceName} {dev.deviceId === deviceId ? '(เครื่องนี้)' : ''}
-                  </span>
-                </div>
-                <div className={`text-[10px] mt-0.5 ${mutedCls}`}>
-                  {dev.platform} · {dev.gpsSharing ? 'Sharing GPS' : 'Remote Control'}
-                </div>
+                  ยกเลิก
+                </button>
               </div>
-              {snapshot?.activeGpsDeviceId === dev.deviceId && (
-                <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
-                  GPS Active
-                </span>
-              )}
+            )}
+
+            <div className="flex flex-col gap-1.5">
+              {placeResults.map((p) => {
+                const sent = sentNavId === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border ${cardCls}`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold truncate">{p.name}</div>
+                      {p.subtitle && <div className={`text-[10px] truncate ${mutedCls}`}>{p.subtitle}</div>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clientRef.current?.send({
+                          type: 'nav:set_destination',
+                          destination: {
+                            name: p.name,
+                            subtitle: p.subtitle,
+                            lat: p.lat,
+                            lng: p.lng,
+                            requestedBy: deviceName,
+                          },
+                        });
+                        setSentNavId(p.id);
+                      }}
+                      className={`h-8 px-3 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
+                        sent ? 'bg-emerald-600 text-white' : 'bg-[#3E6AE1] text-white'
+                      }`}
+                    >
+                      <Navigation className="w-3.5 h-3.5" />
+                      <span>{sent ? 'ส่งแล้ว' : 'นำทาง'}</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          ))}
-        </div>
-      )}
+          </div>
+        )}
+
+        {/* Tab 3: All Connected Devices */}
+        {activeTab === 'devices' && (
+          <div className="flex flex-col gap-2">
+            {(snapshot?.devices ?? []).map((dev) => (
+              <div
+                key={dev.deviceId}
+                className={`p-3 rounded-xl border flex items-center justify-between ${cardCls}`}
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    <span className="text-xs font-bold">
+                      {dev.deviceName} {dev.deviceId === deviceId ? '(เครื่องนี้)' : ''}
+                    </span>
+                  </div>
+                  <div className={`text-[10px] mt-0.5 ${mutedCls}`}>
+                    {dev.platform} · {dev.gpsSharing ? 'Sharing GPS' : 'Remote Control'}
+                  </div>
+                </div>
+                {snapshot?.activeGpsDeviceId === dev.deviceId && (
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
+                    GPS Active
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -464,7 +464,7 @@ export function DashboardPage() {
   };
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden select-none">
+    <main className="relative w-screen h-[100dvh] overflow-hidden select-none">
       {/* Layer 0: Always-behind Fullscreen Map */}
       <FullscreenMap
         isDark={isDark}
