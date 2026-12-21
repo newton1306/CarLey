@@ -18,6 +18,8 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         skipWaiting: true,
         clientsClaim: true,
+        navigateFallback: null,
+        ignoreURLParametersMatching: [/^room$/, /^utm_/, /^fbclid$/],
       },
     }),
   ],

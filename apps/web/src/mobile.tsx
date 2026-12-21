@@ -1,8 +1,17 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MobileCompanionPage } from './pages/MobileCompanionPage';
-import { DEFAULT_LOCKED_ROOM, loadPairedRoom, saveDeviceRolePref } from './services/storage';
+import { DEFAULT_LOCKED_ROOM, loadPairedRoom } from './services/storage';
 import './index.css';
+
+if ('serviceWorker' in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (refreshing) return;
+    refreshing = true;
+    window.location.reload();
+  });
+}
 
 function getRoomFromLocation(): string {
   const searchParams = new URLSearchParams(window.location.search);
@@ -22,12 +31,6 @@ const roomId = getRoomFromLocation();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <MobileCompanionPage
-      roomId={roomId}
-      onSwitchToIpad={() => {
-        saveDeviceRolePref('ipad');
-        window.location.href = './#/ipad';
-      }}
-    />
+    <MobileCompanionPage roomId={roomId} />
   </StrictMode>
 );
