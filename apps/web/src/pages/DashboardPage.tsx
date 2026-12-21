@@ -395,6 +395,7 @@ export function DashboardPage() {
       destinationName: route?.destination.name ?? null,
       remainingMeters,
       remainingSeconds,
+      isDark,
       ytApiKey: settings.ytApiKey || undefined,
     });
   }, [
@@ -408,6 +409,7 @@ export function DashboardPage() {
     route?.destination.name,
     remainingMeters,
     remainingSeconds,
+    isDark,
   ]);
 
   const dispatchMusic = (action: MusicAction) => {

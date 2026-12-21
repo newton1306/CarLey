@@ -8,7 +8,20 @@ import {
   saveDeviceRolePref,
 } from './services/storage';
 
+function isPhoneViewport(): boolean {
+  // iPad Air 4 short side is 820px; phones have short screen side < 600px
+  const shortSide = Math.min(window.screen.width, window.screen.height);
+  const isPhoneUa = /iPhone|Android.*Mobile/i.test(navigator.userAgent);
+  return shortSide < 600 || isPhoneUa;
+}
+
 function resolveRoute(): { mode: 'ipad' | 'mobile'; room: string } {
+  if (window.location.pathname.endsWith('mobile.html')) {
+    const qs = new URLSearchParams(window.location.search);
+    const room = (qs.get('room') || loadPairedRoom() || DEFAULT_LOCKED_ROOM).toUpperCase();
+    return { mode: 'mobile', room };
+  }
+
   const raw = window.location.hash.replace(/^#/, '');
   const [pathPart, queryPart] = raw.split('?');
   const params = new URLSearchParams(queryPart ?? '');
@@ -22,9 +35,14 @@ function resolveRoute(): { mode: 'ipad' | 'mobile'; room: string } {
     return { mode: 'ipad', room: DEFAULT_LOCKED_ROOM };
   }
 
-  // When opened from iOS/Android Add to Home Screen (start_url = './'),
-  // automatically open Mobile Companion if this phone previously paired as mobile!
-  if (loadDeviceRolePref() === 'mobile') {
+  const rolePref = loadDeviceRolePref();
+  if (rolePref === 'mobile') {
+    return { mode: 'mobile', room: loadPairedRoom() };
+  }
+
+  // Fallback for iOS standalone PWA where localStorage is isolated from Safari:
+  // If launched on a phone screen without explicit #/ipad, open Mobile Companion automatically!
+  if (!rolePref && isPhoneViewport()) {
     return { mode: 'mobile', room: loadPairedRoom() };
   }
 

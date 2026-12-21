@@ -5,6 +5,7 @@ import {
   ExternalLink,
   ListMusic,
   Monitor,
+  Moon,
   Navigation,
   Pause,
   Play,
@@ -13,6 +14,7 @@ import {
   SkipBack,
   SkipForward,
   Smartphone,
+  Sun,
   ThumbsUp,
   Users,
 } from 'lucide-react';
@@ -32,14 +34,17 @@ import {
   saveDeviceRolePref,
   saveMobileGpsSharing,
   savePairedRoom,
+  type ThemeMode,
 } from '../services/storage';
 import { wakeLockController } from '../services/wakeLock';
+import { fetchWeather, type WeatherInfo } from '../services/weather';
 import { searchYouTubeTracks, type YouTubeTrackCandidate } from '../services/youtube';
 
 type MobileTab = 'music' | 'nav' | 'devices';
 
 const SNAPSHOT_CACHE_KEY = 'cardash_mobile_snapshot_v1';
 const TAB_CACHE_KEY = 'cardash_mobile_tab_v1';
+const MOBILE_THEME_KEY = 'cardash_mobile_theme_v1';
 
 export function MobileCompanionPage({
   roomId,
@@ -51,6 +56,14 @@ export function MobileCompanionPage({
   const deviceId = useMemo(() => getOrCreateClientId(), []);
   const [deviceName, setDeviceName] = useState(() => detectDefaultDeviceName());
   const [gpsSharing, setGpsSharing] = useState(() => loadMobileGpsSharing());
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    try {
+      const v = localStorage.getItem(MOBILE_THEME_KEY);
+      return v === 'day' || v === 'night' ? v : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
 
   const [connStatus, setConnStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'kicked'>('connecting');
   const [snapshot, setSnapshot] = useState<HubSnapshot | null>(() => {
@@ -70,8 +83,8 @@ export function MobileCompanionPage({
     }
   });
 
-  // GPS local readout
   const [localGps, setLocalGps] = useState<GpsPayload | null>(null);
+  const [localWeather, setLocalWeather] = useState<WeatherInfo | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const prevPosRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
 
@@ -91,7 +104,6 @@ export function MobileCompanionPage({
   const identityRef = useRef({ deviceName, gpsSharing });
   identityRef.current = { deviceName, gpsSharing };
 
-  // Remember mobile role + locked room so Add to Home Screen always opens directly into this room
   useEffect(() => {
     saveDeviceRolePref('mobile');
     savePairedRoom(roomId);
@@ -107,11 +119,52 @@ export function MobileCompanionPage({
 
   useEffect(() => {
     try {
+      localStorage.setItem(MOBILE_THEME_KEY, themeMode);
+    } catch {
+      // Ignore
+    }
+  }, [themeMode]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(TAB_CACHE_KEY, activeTab);
     } catch {
       // Ignore
     }
   }, [activeTab]);
+
+  // Fetch local sun status via Open-Meteo if available (for standalone sun theme sync)
+  useEffect(() => {
+    const lat = localGps?.lat ?? 13.7563;
+    const lng = localGps?.lng ?? 100.5018;
+    let cancelled = false;
+    void fetchWeather(lat, lng)
+      .then((w) => {
+        if (!cancelled) setLocalWeather(w);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [Math.round((localGps?.lat ?? 13.75) * 10), Math.round((localGps?.lng ?? 100.5) * 10)]);
+
+  // Resolve Day/Night theme following sun (Hub snapshot -> local Open-Meteo -> clock)
+  const isDark = useMemo(() => {
+    if (themeMode === 'night') return true;
+    if (themeMode === 'day') return false;
+    if (typeof snapshot?.isDark === 'boolean') return snapshot.isDark;
+    if (localWeather) return !localWeather.isDay;
+    const hr = new Date().getHours();
+    return hr < 6 || hr >= 18;
+  }, [themeMode, snapshot?.isDark, localWeather]);
+
+  // Sync status-bar & body background color smoothly
+  useEffect(() => {
+    const bg = isDark ? '#111317' : '#F4F5F7';
+    document.body.style.backgroundColor = bg;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', bg);
+  }, [isDark]);
 
   useEffect(() => {
     const client = new PhonePeerClient(
@@ -138,7 +191,6 @@ export function MobileCompanionPage({
     };
   }, [roomId, deviceId]);
 
-  // Real GPS Watcher (auto-starts because gpsSharing defaults to true / remembered)
   useEffect(() => {
     clientRef.current?.send({
       type: 'phone:gps_toggle',
@@ -241,47 +293,74 @@ export function MobileCompanionPage({
 
   const isMyGpsActiveOnHub = snapshot?.activeGpsDeviceId === deviceId;
 
+  const pageBg = isDark ? 'bg-[#111317] text-[#F4F5F7]' : 'bg-[#F4F5F7] text-[#171A20]';
+  const cardCls = isDark
+    ? 'bg-[#181B21] border-white/[0.08]'
+    : 'bg-white border-black/[0.08] shadow-xs';
+  const dividerCls = isDark ? 'border-white/[0.08]' : 'border-black/[0.08]';
+  const mutedCls = isDark ? 'text-[#8E939E]' : 'text-[#5C5E62]';
+  const inputCls = isDark
+    ? 'bg-black/30 border-white/10 text-white placeholder:text-[#8E939E]'
+    : 'bg-[#F4F5F7] border-black/10 text-[#171A20] placeholder:text-[#5C5E62]';
+  const subtleBtnCls = isDark
+    ? 'bg-white/[0.07] hover:bg-white/[0.12]'
+    : 'bg-black/[0.05] hover:bg-black/[0.09]';
+  const activeTabCls = isDark ? 'bg-[#2A2D35] text-white shadow-xs' : 'bg-[#F4F5F7] text-[#171A20] shadow-xs';
+
   return (
-    <div className="min-h-screen bg-[#111317] text-[#F4F5F7] flex flex-col max-w-lg mx-auto p-4 pb-8 gap-3.5">
+    <div className={`min-h-screen flex flex-col max-w-lg mx-auto p-4 pb-8 gap-3.5 transition-colors ${pageBg}`}>
       {/* Header */}
       <header className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-[#3E6AE1]/20 text-[#3E6AE1] flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-xl bg-[#3E6AE1]/15 text-[#3E6AE1] flex items-center justify-center shrink-0">
             <Smartphone className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-bold truncate">CarDash Companion</div>
-            <div className="text-[11px] font-mono text-[#8E939E]">ROOM: {roomId}</div>
+            <div className="text-sm font-bold truncate">CarDash Mobile</div>
+            <div className={`text-[11px] font-mono ${mutedCls}`}>ROOM: {roomId}</div>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setThemeMode((m) => (m === 'auto' ? 'day' : m === 'day' ? 'night' : 'auto'))
+            }
+            className={`h-7 px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${subtleBtnCls}`}
+            title="Theme (Auto / Day / Night)"
+          >
+            {isDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+            <span>{themeMode === 'auto' ? 'Auto' : themeMode === 'day' ? 'Day' : 'Night'}</span>
+          </button>
+
           {onSwitchToIpad && (
             <button
               type="button"
               onClick={onSwitchToIpad}
               title="Switch to iPad Mode"
-              className="p-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#8E939E]"
+              className={`h-7 w-7 rounded-lg flex items-center justify-center ${subtleBtnCls} ${mutedCls}`}
             >
               <Monitor className="w-3.5 h-3.5" />
             </button>
           )}
+
           <span
             className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 shrink-0 ${
               connStatus === 'connected'
-                ? 'bg-emerald-500/15 text-emerald-400'
+                ? 'bg-emerald-500/15 text-emerald-500'
                 : connStatus === 'kicked'
-                ? 'bg-red-500/15 text-red-400'
-                : 'bg-amber-500/15 text-amber-400'
+                ? 'bg-red-500/15 text-red-500'
+                : 'bg-amber-500/15 text-amber-500'
             }`}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 connStatus === 'connected'
-                  ? 'bg-emerald-400'
+                  ? 'bg-emerald-500'
                   : connStatus === 'kicked'
-                  ? 'bg-red-400'
-                  : 'bg-amber-400'
+                  ? 'bg-red-500'
+                  : 'bg-amber-500'
               }`}
             />
             <span>
@@ -296,9 +375,9 @@ export function MobileCompanionPage({
       </header>
 
       {/* Device Name + Live Hub Telemetry */}
-      <section className="rounded-2xl bg-[#181B21] border border-white/[0.08] p-3.5 flex flex-col gap-3">
+      <section className={`rounded-2xl border p-3.5 flex flex-col gap-3 ${cardCls}`}>
         <div className="flex items-center gap-2">
-          <span className="text-xs text-[#8E939E] shrink-0">ชื่อเครื่อง:</span>
+          <span className={`text-xs shrink-0 ${mutedCls}`}>ชื่อเครื่อง:</span>
           <input
             type="text"
             value={deviceName}
@@ -311,27 +390,26 @@ export function MobileCompanionPage({
                 deviceName: deviceName.trim() || 'Mobile Device',
               })
             }
-            className="flex-1 min-w-0 bg-black/30 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-semibold outline-none focus:border-[#3E6AE1]"
+            className={`flex-1 min-w-0 border rounded-lg px-2.5 py-1.5 text-xs font-semibold outline-none focus:border-[#3E6AE1] ${inputCls}`}
           />
         </div>
 
-        {/* Live Car State from iPad Hub */}
-        <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-white/[0.08] text-center">
+        <div className={`grid grid-cols-3 gap-2 pt-2.5 border-t text-center ${dividerCls}`}>
           <div>
-            <div className="text-[10px] text-[#8E939E]">ความเร็วรถ</div>
+            <div className={`text-[10px] ${mutedCls}`}>ความเร็วรถ</div>
             <div className="text-lg font-semibold tabular-nums">
               {Math.round(snapshot?.speedKmh ?? 0)}{' '}
-              <span className="text-[10px] text-[#8E939E]">km/h</span>
+              <span className={`text-[10px] ${mutedCls}`}>km/h</span>
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-[#8E939E]">ปลายทาง</div>
+            <div className={`text-[10px] ${mutedCls}`}>ปลายทาง</div>
             <div className="text-xs font-semibold truncate mt-1">
               {snapshot?.destinationName || '—'}
             </div>
           </div>
           <div>
-            <div className="text-[10px] text-[#8E939E]">ถึงใน</div>
+            <div className={`text-[10px] ${mutedCls}`}>ถึงใน</div>
             <div className="text-xs font-semibold tabular-nums mt-1">
               {snapshot?.destinationName
                 ? `${formatDistance(snapshot.remainingMeters, 'th')} · ${formatDuration(snapshot.remainingSeconds, 'th')}`
@@ -342,18 +420,18 @@ export function MobileCompanionPage({
       </section>
 
       {/* GPS Sharing Switch */}
-      <section className="rounded-2xl bg-[#181B21] border border-white/[0.08] p-3.5 flex items-center justify-between gap-3">
+      <section className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 ${cardCls}`}>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Compass className={`w-4 h-4 ${gpsSharing ? 'text-emerald-400' : 'text-[#8E939E]'}`} />
+            <Compass className={`w-4 h-4 ${gpsSharing ? 'text-emerald-500' : mutedCls}`} />
             <span className="text-xs font-bold">ส่ง GPS จากเครื่องนี้ไปที่ iPad</span>
             {isMyGpsActiveOnHub && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
                 Active
               </span>
             )}
           </div>
-          <div className="text-[11px] text-[#8E939E] mt-0.5">
+          <div className={`text-[11px] mt-0.5 ${mutedCls}`}>
             {gpsError
               ? gpsError
               : gpsSharing && localGps
@@ -367,7 +445,7 @@ export function MobileCompanionPage({
           type="button"
           onClick={() => setGpsSharing((v) => !v)}
           className={`h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 transition ${
-            gpsSharing ? 'bg-emerald-600 text-white' : 'bg-white/10 text-[#D0D3D9]'
+            gpsSharing ? 'bg-emerald-600 text-white' : subtleBtnCls
           }`}
         >
           {gpsSharing ? 'ON' : 'OFF'}
@@ -375,12 +453,12 @@ export function MobileCompanionPage({
       </section>
 
       {/* Unified Segmented Navigation Tabs */}
-      <div className="grid grid-cols-3 p-1 rounded-xl bg-[#181B21] border border-white/[0.08]">
+      <div className={`grid grid-cols-3 p-1 rounded-xl border ${cardCls}`}>
         <button
           type="button"
           onClick={() => setActiveTab('music')}
           className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
-            activeTab === 'music' ? 'bg-[#2A2D35] text-white' : 'text-[#8E939E]'
+            activeTab === 'music' ? activeTabCls : mutedCls
           }`}
         >
           <ListMusic className="w-3.5 h-3.5" />
@@ -390,7 +468,7 @@ export function MobileCompanionPage({
           type="button"
           onClick={() => setActiveTab('nav')}
           className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
-            activeTab === 'nav' ? 'bg-[#2A2D35] text-white' : 'text-[#8E939E]'
+            activeTab === 'nav' ? activeTabCls : mutedCls
           }`}
         >
           <Navigation className="w-3.5 h-3.5" />
@@ -400,7 +478,7 @@ export function MobileCompanionPage({
           type="button"
           onClick={() => setActiveTab('devices')}
           className={`h-9 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 ${
-            activeTab === 'devices' ? 'bg-[#2A2D35] text-white' : 'text-[#8E939E]'
+            activeTab === 'devices' ? activeTabCls : mutedCls
           }`}
         >
           <Users className="w-3.5 h-3.5" />
@@ -411,7 +489,7 @@ export function MobileCompanionPage({
       {/* Tab 1: Collaborative YouTube Music */}
       {activeTab === 'music' && (
         <div className="flex flex-col gap-3">
-          <div className="rounded-2xl bg-[#181B21] border border-white/[0.08] p-3.5 flex flex-col gap-2.5">
+          <div className={`rounded-2xl border p-3.5 flex flex-col gap-2.5 ${cardCls}`}>
             <div className="flex items-center gap-3">
               {snapshot?.playback.currentTrack ? (
                 <img
@@ -420,15 +498,15 @@ export function MobileCompanionPage({
                   className="w-14 h-10 rounded-lg object-cover shrink-0"
                 />
               ) : (
-                <div className="w-14 h-10 rounded-lg bg-black/40 flex items-center justify-center shrink-0">
-                  <ListMusic className="w-4 h-4 text-[#8E939E]" />
+                <div className={`w-14 h-10 rounded-lg flex items-center justify-center shrink-0 ${subtleBtnCls}`}>
+                  <ListMusic className={`w-4 h-4 ${mutedCls}`} />
                 </div>
               )}
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold truncate">
                   {snapshot?.playback.currentTrack?.title ?? 'ยังไม่มีเพลงที่เล่นอยู่'}
                 </div>
-                <div className="text-[11px] text-[#8E939E] truncate">
+                <div className={`text-[11px] truncate ${mutedCls}`}>
                   {snapshot?.playback.currentTrack
                     ? `${snapshot.playback.currentTrack.artist} · ${snapshot.playback.currentTrack.addedBy}`
                     : 'วางลิงก์ YouTube Music ด้านล่างเพื่อเปิด'}
@@ -442,7 +520,7 @@ export function MobileCompanionPage({
                 onClick={() =>
                   clientRef.current?.send({ type: 'music:control', action: 'prev', deviceName })
                 }
-                className="h-9 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] flex items-center justify-center"
+                className={`h-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
               >
                 <SkipBack className="w-4 h-4" />
               </button>
@@ -468,7 +546,7 @@ export function MobileCompanionPage({
                 onClick={() =>
                   clientRef.current?.send({ type: 'music:control', action: 'next', deviceName })
                 }
-                className="h-9 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] flex items-center justify-center"
+                className={`h-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
               >
                 <SkipForward className="w-4 h-4" />
               </button>
@@ -477,13 +555,13 @@ export function MobileCompanionPage({
 
           <form onSubmit={handleSongSearch} className="flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#8E939E]" />
+              <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
               <input
                 type="text"
                 value={songQuery}
                 onChange={(e) => setSongQuery(e.target.value)}
                 placeholder="วางลิงก์ YouTube Music หรือค้นหา..."
-                className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#181B21] border border-white/10 text-xs font-medium outline-none focus:border-[#3E6AE1]"
+                className={`w-full h-10 pl-9 pr-3 rounded-xl border text-xs font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
               />
             </div>
             <button
@@ -512,7 +590,7 @@ export function MobileCompanionPage({
                 return (
                   <div
                     key={item.videoId}
-                    className="flex items-center gap-2.5 p-2 rounded-xl bg-[#181B21] border border-white/[0.08]"
+                    className={`flex items-center gap-2.5 p-2 rounded-xl border ${cardCls}`}
                   >
                     <img
                       src={item.thumbnail}
@@ -521,7 +599,7 @@ export function MobileCompanionPage({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-semibold truncate">{item.title}</div>
-                      <div className="text-[10px] text-[#8E939E] truncate">{item.artist}</div>
+                      <div className={`text-[10px] truncate ${mutedCls}`}>{item.artist}</div>
                     </div>
                     <button
                       type="button"
@@ -541,7 +619,7 @@ export function MobileCompanionPage({
                         setAddedIds((s) => new Set(s).add(item.videoId));
                       }}
                       className={`h-8 px-3 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
-                        added ? 'bg-emerald-600/20 text-emerald-400' : 'bg-[#3E6AE1] text-white'
+                        added ? 'bg-emerald-600/20 text-emerald-500' : 'bg-[#3E6AE1] text-white'
                       }`}
                     >
                       {added ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
@@ -553,7 +631,7 @@ export function MobileCompanionPage({
           )}
 
           <div className="flex flex-col gap-1.5">
-            <div className="text-[11px] font-semibold text-[#8E939E]">
+            <div className={`text-[11px] font-semibold ${mutedCls}`}>
               คิวถัดไป ({snapshot?.queue.length ?? 0})
             </div>
             {(snapshot?.queue ?? []).map((track) => {
@@ -561,7 +639,7 @@ export function MobileCompanionPage({
               return (
                 <div
                   key={track.id}
-                  className="flex items-center gap-2.5 p-2 rounded-xl bg-[#181B21] border border-white/[0.08]"
+                  className={`flex items-center gap-2.5 p-2 rounded-xl border ${cardCls}`}
                 >
                   <img
                     src={track.thumbnail}
@@ -570,7 +648,7 @@ export function MobileCompanionPage({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold truncate">{track.title}</div>
-                    <div className="text-[10px] text-[#8E939E] truncate">{track.addedBy}</div>
+                    <div className={`text-[10px] truncate ${mutedCls}`}>{track.addedBy}</div>
                   </div>
                   <button
                     type="button"
@@ -582,7 +660,7 @@ export function MobileCompanionPage({
                       })
                     }
                     className={`h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 shrink-0 ${
-                      voted ? 'bg-[#3E6AE1] text-white' : 'bg-white/10'
+                      voted ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
                     }`}
                   >
                     <ThumbsUp className="w-3 h-3" />
@@ -600,13 +678,13 @@ export function MobileCompanionPage({
         <div className="flex flex-col gap-3">
           <form onSubmit={handlePlaceSearch} className="flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#8E939E]" />
+              <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
               <input
                 type="text"
                 value={placeQuery}
                 onChange={(e) => setPlaceQuery(e.target.value)}
                 placeholder="ค้นหาจุดหมายเพื่อส่งไปหน้าจอ iPad..."
-                className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#181B21] border border-white/10 text-xs font-medium outline-none focus:border-[#3E6AE1]"
+                className={`w-full h-10 pl-9 pr-3 rounded-xl border text-xs font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
               />
             </div>
             <button
@@ -619,15 +697,15 @@ export function MobileCompanionPage({
           </form>
 
           {snapshot?.destinationName && (
-            <div className="p-3 rounded-xl bg-[#181B21] border border-white/[0.08] flex items-center justify-between gap-2">
+            <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${cardCls}`}>
               <div className="min-w-0">
-                <div className="text-[10px] text-[#8E939E]">กำลังนำทางบน iPad</div>
+                <div className={`text-[10px] ${mutedCls}`}>กำลังนำทางบน iPad</div>
                 <div className="text-xs font-bold truncate">{snapshot.destinationName}</div>
               </div>
               <button
                 type="button"
                 onClick={() => clientRef.current?.send({ type: 'nav:cancel', deviceName })}
-                className="h-8 px-3 rounded-lg bg-red-600/20 text-red-400 text-xs font-semibold shrink-0"
+                className="h-8 px-3 rounded-lg bg-red-600/15 text-red-500 text-xs font-semibold shrink-0"
               >
                 ยกเลิก
               </button>
@@ -640,11 +718,11 @@ export function MobileCompanionPage({
               return (
                 <div
                   key={p.id}
-                  className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#181B21] border border-white/[0.08]"
+                  className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border ${cardCls}`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold truncate">{p.name}</div>
-                    {p.subtitle && <div className="text-[10px] text-[#8E939E] truncate">{p.subtitle}</div>}
+                    {p.subtitle && <div className={`text-[10px] truncate ${mutedCls}`}>{p.subtitle}</div>}
                   </div>
                   <button
                     type="button"
@@ -681,21 +759,21 @@ export function MobileCompanionPage({
           {(snapshot?.devices ?? []).map((dev) => (
             <div
               key={dev.deviceId}
-              className="p-3 rounded-xl bg-[#181B21] border border-white/[0.08] flex items-center justify-between"
+              className={`p-3 rounded-xl border flex items-center justify-between ${cardCls}`}
             >
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
                   <span className="text-xs font-bold">
                     {dev.deviceName} {dev.deviceId === deviceId ? '(เครื่องนี้)' : ''}
                   </span>
                 </div>
-                <div className="text-[10px] text-[#8E939E] mt-0.5">
+                <div className={`text-[10px] mt-0.5 ${mutedCls}`}>
                   {dev.platform} · {dev.gpsSharing ? 'Sharing GPS' : 'Remote Control'}
                 </div>
               </div>
               {snapshot?.activeGpsDeviceId === dev.deviceId && (
-                <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">
+                <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
                   GPS Active
                 </span>
               )}

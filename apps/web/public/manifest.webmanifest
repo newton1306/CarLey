@@ -1,0 +1,18 @@
+{
+  "name": "CarDash — Tesla HUD",
+  "short_name": "CarDash",
+  "description": "Tesla-inspired iPad Car Dashboard & Multi-Phone Companion PWA hosted 100% on GitHub Pages.",
+  "theme_color": "#14161A",
+  "background_color": "#14161A",
+  "display": "standalone",
+  "orientation": "landscape",
+  "start_url": "./",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

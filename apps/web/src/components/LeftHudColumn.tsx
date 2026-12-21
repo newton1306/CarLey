@@ -329,6 +329,15 @@ export function LeftHudColumn({
       {/* 2. Turn-by-Turn Navigation Block (when active) */}
       {route && activeStep && (
         <div className={`p-3.5 border-b shrink-0 ${dividerCls}`}>
+          <div className={`flex items-center gap-1.5 text-[11px] font-semibold mb-2 ${mutedCls}`}>
+            <MapPin className="w-3.5 h-3.5 text-[#3E6AE1] shrink-0" />
+            <span className="truncate">
+              {lang === 'th' ? 'กำลังไปที่:' : 'To:'}{' '}
+              <strong className={isDark ? 'text-[#F4F5F7]' : 'text-[#171A20]'}>
+                {route.destination.name}
+              </strong>
+            </span>
+          </div>
           <div className="flex items-start gap-3">
             <div className={`p-2 rounded-xl shrink-0 ${subtleBtnCls}`}>
               <ManeuverGlyph step={activeStep} />

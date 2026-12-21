@@ -27,8 +27,9 @@ export function QrSyncModal({
 
   if (!open) return null;
 
-  const baseUrl = `${window.location.origin}${window.location.pathname}`;
-  const mobileUrl = `${baseUrl}#/mobile?room=${encodeURIComponent(roomId)}`;
+  const baseDir = `${window.location.origin}${window.location.pathname.replace(/index\.html$/, '')}`;
+  const normalizedBase = baseDir.endsWith('/') ? baseDir : `${baseDir}/`;
+  const mobileUrl = `${normalizedBase}mobile.html?room=${encodeURIComponent(roomId)}`;
 
   const copyLink = async () => {
     try {

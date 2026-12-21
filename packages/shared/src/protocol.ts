@@ -58,6 +58,7 @@ export interface HubSnapshot {
   destinationName: string | null;
   remainingMeters: number;
   remainingSeconds: number;
+  isDark?: boolean;
   ytApiKey?: string;
 }
 

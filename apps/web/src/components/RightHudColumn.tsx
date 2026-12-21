@@ -3,8 +3,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Film,
   KeyRound,
   ListMusic,
+  Music2,
   Pause,
   Play,
   Plus,
@@ -101,6 +103,8 @@ export function RightHudColumn({
   const onControlRef = useRef(onControl);
   onControlRef.current = onControl;
 
+  // Default to Audio/Music mode instead of Video mode; user can toggle anytime
+  const [videoMode, setVideoMode] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<YouTubeTrackCandidate[]>([]);
@@ -116,9 +120,9 @@ export function RightHudColumn({
     ? 'bg-white/[0.06] hover:bg-white/[0.11]'
     : 'bg-black/[0.05] hover:bg-black/[0.09]';
 
-  // Keep YouTube player mounted cleanly whenever panel is open (hide visually on Devices tab so audio never stops!)
+  // Mount YouTube IFrame Player ONCE and NEVER unmount when panel collapses!
   useEffect(() => {
-    if (!open || !playerHostRef.current || ytPlayerRef.current) return;
+    if (!playerHostRef.current || ytPlayerRef.current) return;
     let cancelled = false;
     void loadYouTubeIframeApi().then(() => {
       if (cancelled || !playerHostRef.current || ytPlayerRef.current) return;
@@ -146,7 +150,7 @@ export function RightHudColumn({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, []);
 
   useEffect(() => {
     const player = ytPlayerRef.current;
@@ -203,350 +207,429 @@ export function RightHudColumn({
     }
   };
 
-  if (!open) {
-    return (
-      <div className="pointer-events-auto self-start flex flex-col items-end gap-2">
-        <button
-          type="button"
-          onClick={onToggleOpen}
-          className={`px-3.5 py-2.5 rounded-xl border backdrop-blur-2xl shadow-sm flex items-center gap-2 text-xs font-semibold transition active:scale-95 ${surfaceCls}`}
-        >
-          <ListMusic className="w-4 h-4 text-[#3E6AE1]" />
-          <span>{t.showRight}</span>
-          <ChevronLeft className="w-4 h-4" />
-        </button>
-      </div>
-    );
-  }
-
   return (
-    <aside
-      className={`pointer-events-auto h-full max-h-full w-[328px] max-w-[34vw] shrink-0 rounded-2xl border backdrop-blur-2xl shadow-xl flex flex-col overflow-hidden ${surfaceCls}`}
-    >
-      {/* Header Tabs */}
-      <div className={`p-2.5 border-b shrink-0 flex items-center justify-between gap-2 ${dividerCls}`}>
-        <div className={`flex-1 grid grid-cols-2 p-0.5 rounded-xl ${isDark ? 'bg-black/35' : 'bg-black/[0.05]'}`}>
+    <>
+      {/* Collapsed Expand Button (renders only when collapsed, while <aside> stays alive below!) */}
+      {!open && (
+        <div className="pointer-events-auto self-start flex flex-col items-end gap-2">
           <button
             type="button"
-            onClick={() => onChangeTab('media')}
-            className={`h-7 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-              activeTab === 'media'
-                ? isDark
-                  ? 'bg-[#2A2D35] text-white shadow-sm'
-                  : 'bg-white text-[#171A20] shadow-sm'
-                : mutedCls
-            }`}
+            onClick={onToggleOpen}
+            className={`px-3.5 py-2.5 rounded-xl border backdrop-blur-2xl shadow-sm flex items-center gap-2 text-xs font-semibold transition active:scale-95 ${surfaceCls}`}
           >
-            <ListMusic className="w-3.5 h-3.5" />
-            <span>{t.mediaTab}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeTab('devices')}
-            className={`h-7 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-              activeTab === 'devices'
-                ? isDark
-                  ? 'bg-[#2A2D35] text-white shadow-sm'
-                  : 'bg-white text-[#171A20] shadow-sm'
-                : mutedCls
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>
-              {t.devicesTab} ({devices.length})
-            </span>
+            <ListMusic className="w-4 h-4 text-[#3E6AE1]" />
+            <span>{playback.currentTrack ? playback.currentTrack.title.slice(0, 18) : t.showRight}</span>
+            <ChevronLeft className="w-4 h-4" />
           </button>
         </div>
+      )}
 
-        <button
-          type="button"
-          onClick={onToggleOpen}
-          title={t.hidePanel}
-          className={`p-1.5 rounded-lg transition shrink-0 ${subtleBtnCls}`}
-        >
-          <ChevronRight className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Media Tab (kept mounted so YouTube playback continues if user inspects Devices tab) */}
-      <div className={activeTab === 'media' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
-        {/* YouTube 16:9 Player */}
-        <div className="p-3 pb-2 shrink-0">
-          <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-black">
-            <div ref={playerHostRef} className="w-full h-full" />
-            {!playback.currentTrack && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4 text-[#A3A7B0] pointer-events-none">
-                <p className="text-xs font-medium leading-relaxed">{t.noMusic}</p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Now Playing & Transport Controls */}
-        <div className={`px-3.5 pb-3 border-b shrink-0 ${dividerCls}`}>
-          <div className="min-w-0 mb-2">
-            <div className="text-sm font-semibold truncate">
-              {playback.currentTrack?.title ?? '—'}
-            </div>
-            <div className={`text-[11px] truncate ${mutedCls}`}>
-              {playback.currentTrack
-                ? `${playback.currentTrack.artist} · ${playback.currentTrack.addedBy}`
-                : 'YouTube / YouTube Music'}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
+      {/* Keep <aside> and YouTube IFrame ALWAYS mounted in the same React tree position! */}
+      <aside
+        aria-hidden={!open}
+        className={
+          open
+            ? `pointer-events-auto h-full max-h-full w-[328px] max-w-[34vw] shrink-0 rounded-2xl border backdrop-blur-2xl shadow-xl flex flex-col overflow-hidden ${surfaceCls}`
+            : 'fixed right-2 bottom-2 w-[240px] h-[150px] opacity-0 pointer-events-none -z-10 overflow-hidden'
+        }
+      >
+        {/* Header Tabs + Audio/Video Toggle */}
+        <div className={`p-2.5 border-b shrink-0 flex items-center justify-between gap-2 ${dividerCls}`}>
+          <div className={`flex-1 grid grid-cols-2 p-0.5 rounded-xl ${isDark ? 'bg-black/35' : 'bg-black/[0.05]'}`}>
             <button
               type="button"
-              onClick={() => onControl('prev')}
-              className={`h-10 flex-1 rounded-xl flex items-center justify-center transition active:scale-95 ${subtleBtnCls}`}
-              aria-label="Previous"
-            >
-              <SkipBack className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onControl(playback.isPlaying ? 'pause' : 'play')}
-              className="h-10 flex-[1.4] rounded-xl bg-[#3E6AE1] hover:bg-[#3457B2] text-white flex items-center justify-center transition active:scale-95"
-              aria-label="Play or Pause"
-            >
-              {playback.isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => onControl('next')}
-              className={`h-10 flex-1 rounded-xl flex items-center justify-center transition active:scale-95 ${subtleBtnCls}`}
-              aria-label="Next"
-            >
-              <SkipForward className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Search / Paste Link + Queue */}
-        <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5 overflow-hidden">
-          <form onSubmit={handleQuickAdd} className="flex items-center gap-1.5 shrink-0">
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={t.addSongPlaceholder}
-              className={`flex-1 min-w-0 h-9 px-3 rounded-xl text-xs font-medium outline-none border ${
-                isDark
-                  ? 'bg-black/35 border-white/10 text-white placeholder:text-[#8E939E] focus:border-[#3E6AE1]'
-                  : 'bg-white border-black/10 text-[#171A20] placeholder:text-[#5C5E62] focus:border-[#3E6AE1]'
+              onClick={() => onChangeTab('media')}
+              className={`h-7 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                activeTab === 'media'
+                  ? isDark
+                    ? 'bg-[#2A2D35] text-white shadow-sm'
+                    : 'bg-white text-[#171A20] shadow-sm'
+                  : mutedCls
               }`}
-            />
-            <button
-              type="submit"
-              disabled={searching}
-              className="h-9 w-9 rounded-xl bg-[#3E6AE1] hover:bg-[#3457B2] text-white flex items-center justify-center shrink-0 disabled:opacity-50"
             >
-              {searching ? <span className="text-xs">...</span> : <Plus className="w-4 h-4" />}
+              <ListMusic className="w-3.5 h-3.5" />
+              <span>{t.mediaTab}</span>
             </button>
-          </form>
-
-          {searchResults.length > 0 && (
-            <div className={`flex flex-col gap-1 max-h-36 overflow-y-auto hud-scroll pb-2 border-b shrink-0 ${dividerCls}`}>
-              {searchResults.slice(0, 6).map((item) => (
-                <button
-                  key={item.videoId}
-                  type="button"
-                  onClick={() => {
-                    onAddTrack({
-                      videoId: item.videoId,
-                      title: item.title,
-                      artist: item.artist,
-                      thumbnail: item.thumbnail,
-                      durationSec: item.durationSec,
-                      addedBy: 'iPad',
-                    });
-                    setSearchResults([]);
-                    setSearchInput('');
-                  }}
-                  className={`flex items-center gap-2 p-1.5 rounded-xl text-left transition ${subtleBtnCls}`}
-                >
-                  <img
-                    src={item.thumbnail}
-                    alt=""
-                    className="w-10 h-7 rounded-md object-cover shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold truncate">{item.title}</div>
-                    <div className={`text-[10px] truncate ${mutedCls}`}>{item.artist}</div>
-                  </div>
-                  <Plus className="w-4 h-4 text-[#3E6AE1] shrink-0" />
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className={`text-[11px] font-semibold shrink-0 ${mutedCls}`}>
-            {t.upNext} ({queue.length})
+            <button
+              type="button"
+              onClick={() => onChangeTab('devices')}
+              className={`h-7 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                activeTab === 'devices'
+                  ? isDark
+                    ? 'bg-[#2A2D35] text-white shadow-sm'
+                    : 'bg-white text-[#171A20] shadow-sm'
+                  : mutedCls
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>
+                {t.devicesTab} ({devices.length})
+              </span>
+            </button>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto hud-scroll flex flex-col gap-1 pr-0.5">
-            {queue.map((track) => {
-              const hasVoted = track.votedBy.includes(clientId);
-              return (
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            title={t.hidePanel}
+            className={`p-1.5 rounded-lg transition shrink-0 ${subtleBtnCls}`}
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Media Tab */}
+        <div className={activeTab === 'media' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
+          {/* YouTube Player Area (Audio Cover Mode by default, toggleable to Video Mode) */}
+          <div className="p-3 pb-2 shrink-0">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className={`text-[10px] font-semibold uppercase tracking-wider ${mutedCls}`}>
+                {videoMode
+                  ? lang === 'th'
+                    ? 'โหมดวิดีโอ'
+                    : 'Video Mode'
+                  : lang === 'th'
+                  ? 'โหมดเพลง (เสียง)'
+                  : 'Music Mode'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setVideoMode((v) => !v)}
+                className={`h-6 px-2 rounded-lg text-[10px] font-semibold flex items-center gap-1 transition ${
+                  videoMode ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
+                }`}
+              >
+                {videoMode ? <Music2 className="w-3 h-3" /> : <Film className="w-3 h-3" />}
+                <span>
+                  {videoMode
+                    ? lang === 'th'
+                      ? 'สลับเป็นเพลง'
+                      : 'Audio'
+                    : lang === 'th'
+                    ? 'สลับเป็นวิดีโอ'
+                    : 'Video'}
+                </span>
+              </button>
+            </div>
+
+            <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-black">
+              {/* Underlying YouTube IFrame stays visible-sized so Safari never throttles audio */}
+              <div ref={playerHostRef} className="w-full h-full" />
+
+              {/* Music Mode Artwork Cover */}
+              {!videoMode && (
                 <div
-                  key={track.id}
-                  className={`flex items-center gap-2 p-1.5 rounded-xl transition ${subtleBtnCls}`}
+                  className={`absolute inset-0 z-10 flex items-center gap-3 p-3.5 transition-colors ${
+                    isDark ? 'bg-[#101217]' : 'bg-[#ECEEF2]'
+                  }`}
                 >
+                  {playback.currentTrack ? (
+                    <>
+                      <img
+                        src={playback.currentTrack.thumbnail}
+                        alt=""
+                        className="w-20 h-20 rounded-xl object-cover shrink-0 shadow-md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#3E6AE1] mb-0.5">
+                          {playback.isPlaying
+                            ? lang === 'th'
+                              ? 'กำลังเล่นเพลง'
+                              : 'Playing'
+                            : lang === 'th'
+                            ? 'หยุดชั่วคราว'
+                            : 'Paused'}
+                        </div>
+                        <div className="text-xs font-bold line-clamp-2 leading-snug">
+                          {playback.currentTrack.title}
+                        </div>
+                        <div className={`text-[11px] truncate mt-1 ${mutedCls}`}>
+                          {playback.currentTrack.artist}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className={`w-full text-center text-xs font-medium px-2 ${mutedCls}`}>
+                      {t.noMusic}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Empty state in Video Mode */}
+              {videoMode && !playback.currentTrack && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4 text-[#A3A7B0] pointer-events-none">
+                  <p className="text-xs font-medium leading-relaxed">{t.noMusic}</p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Now Playing & Transport Controls */}
+          <div className={`px-3.5 pb-3 border-b shrink-0 ${dividerCls}`}>
+            <div className="min-w-0 mb-2">
+              <div className="text-sm font-semibold truncate">
+                {playback.currentTrack?.title ?? '—'}
+              </div>
+              <div className={`text-[11px] truncate ${mutedCls}`}>
+                {playback.currentTrack
+                  ? `${playback.currentTrack.artist} · ${playback.currentTrack.addedBy}`
+                  : 'YouTube / YouTube Music'}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onControl('prev')}
+                className={`h-10 flex-1 rounded-xl flex items-center justify-center transition active:scale-95 ${subtleBtnCls}`}
+                aria-label="Previous"
+              >
+                <SkipBack className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onControl(playback.isPlaying ? 'pause' : 'play')}
+                className="h-10 flex-[1.4] rounded-xl bg-[#3E6AE1] hover:bg-[#3457B2] text-white flex items-center justify-center transition active:scale-95"
+                aria-label="Play or Pause"
+              >
+                {playback.isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => onControl('next')}
+                className={`h-10 flex-1 rounded-xl flex items-center justify-center transition active:scale-95 ${subtleBtnCls}`}
+                aria-label="Next"
+              >
+                <SkipForward className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Search / Paste Link + Queue */}
+          <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5 overflow-hidden">
+            <form onSubmit={handleQuickAdd} className="flex items-center gap-1.5 shrink-0">
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder={t.addSongPlaceholder}
+                className={`flex-1 min-w-0 h-9 px-3 rounded-xl text-xs font-medium outline-none border ${
+                  isDark
+                    ? 'bg-black/35 border-white/10 text-white placeholder:text-[#8E939E] focus:border-[#3E6AE1]'
+                    : 'bg-white border-black/10 text-[#171A20] placeholder:text-[#5C5E62] focus:border-[#3E6AE1]'
+                }`}
+              />
+              <button
+                type="submit"
+                disabled={searching}
+                className="h-9 w-9 rounded-xl bg-[#3E6AE1] hover:bg-[#3457B2] text-white flex items-center justify-center shrink-0 disabled:opacity-50"
+              >
+                {searching ? <span className="text-xs">...</span> : <Plus className="w-4 h-4" />}
+              </button>
+            </form>
+
+            {searchResults.length > 0 && (
+              <div
+                className={`flex flex-col gap-1 max-h-36 overflow-y-auto hud-scroll pb-2 border-b shrink-0 ${dividerCls}`}
+              >
+                {searchResults.slice(0, 6).map((item) => (
                   <button
+                    key={item.videoId}
                     type="button"
-                    onClick={() => onPlayNow(track.id)}
-                    className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                    onClick={() => {
+                      onAddTrack({
+                        videoId: item.videoId,
+                        title: item.title,
+                        artist: item.artist,
+                        thumbnail: item.thumbnail,
+                        durationSec: item.durationSec,
+                        addedBy: 'iPad',
+                      });
+                      setSearchResults([]);
+                      setSearchInput('');
+                    }}
+                    className={`flex items-center gap-2 p-1.5 rounded-xl text-left transition ${subtleBtnCls}`}
                   >
                     <img
-                      src={track.thumbnail}
+                      src={item.thumbnail}
                       alt=""
                       className="w-10 h-7 rounded-md object-cover shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold truncate">{track.title}</div>
-                      <div className={`text-[10px] truncate ${mutedCls}`}>
-                        {track.artist} · {track.addedBy}
-                      </div>
+                      <div className="text-xs font-semibold truncate">{item.title}</div>
+                      <div className={`text-[10px] truncate ${mutedCls}`}>{item.artist}</div>
                     </div>
+                    <Plus className="w-4 h-4 text-[#3E6AE1] shrink-0" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onVoteTrack(track.id)}
-                    className={`h-7 px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 shrink-0 ${
-                      hasVoted ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
-                    }`}
-                  >
-                    <ThumbsUp className="w-3 h-3" />
-                    <span>{track.votes}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveTrack(track.id)}
-                    className={`p-1.5 rounded-lg opacity-60 hover:opacity-100 hover:text-red-500 shrink-0`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Connected Devices Tab */}
-      {activeTab === 'devices' && (
-        <div className="flex-1 min-h-0 flex flex-col p-3.5 gap-3 overflow-hidden">
-          <button
-            type="button"
-            onClick={onOpenQr}
-            className="w-full h-10 rounded-xl bg-[#3E6AE1] hover:bg-[#3457B2] text-white text-xs font-semibold flex items-center justify-center gap-2 shrink-0 transition active:scale-[0.98]"
-          >
-            <QrCode className="w-4 h-4" />
-            <span>{t.pairPhone}</span>
-          </button>
-
-          <div className={`text-[11px] font-semibold shrink-0 ${mutedCls}`}>
-            {t.connectedDevices} ({devices.length})
-          </div>
-
-          <div className="flex-1 min-h-0 overflow-y-auto hud-scroll flex flex-col gap-2">
-            {devices.length === 0 && (
-              <div className={`text-xs text-center py-8 px-3 rounded-xl ${subtleBtnCls} ${mutedCls}`}>
-                {t.noDevices}
+                ))}
               </div>
             )}
 
-            {devices.map((dev) => {
-              const isGpsActive = activeGpsDeviceId === dev.deviceId;
-              return (
-                <div
-                  key={dev.deviceId}
-                  className={`p-2.5 rounded-xl border flex flex-col gap-2 ${
-                    isGpsActive
-                      ? 'border-emerald-500/40 bg-emerald-500/10'
-                      : `${dividerCls} ${subtleBtnCls}`
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                        <span className="text-xs font-bold truncate">{dev.deviceName}</span>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded ${subtleBtnCls}`}>
-                          {dev.platform}
-                        </span>
-                      </div>
-                      <div className={`text-[10px] mt-0.5 truncate ${mutedCls}`}>
-                        {dev.lastCommand || 'Connected'}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onKickDevice(dev.deviceId)}
-                      title={t.disconnect}
-                      className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/15 shrink-0"
-                    >
-                      <UserX className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+            <div className={`text-[11px] font-semibold shrink-0 ${mutedCls}`}>
+              {t.upNext} ({queue.length})
+            </div>
 
-                  <div className="flex items-center justify-between gap-2">
+            <div className="flex-1 min-h-0 overflow-y-auto hud-scroll flex flex-col gap-1 pr-0.5">
+              {queue.map((track) => {
+                const hasVoted = track.votedBy.includes(clientId);
+                return (
+                  <div
+                    key={track.id}
+                    className={`flex items-center gap-2 p-1.5 rounded-xl transition ${subtleBtnCls}`}
+                  >
                     <button
                       type="button"
-                      onClick={() =>
-                        onSelectGpsDevice(isGpsActive ? null : dev.deviceId)
-                      }
-                      className={`flex-1 h-7 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition ${
-                        isGpsActive
-                          ? 'bg-emerald-600 text-white'
-                          : dev.gpsSharing
-                          ? 'bg-emerald-500/20 text-emerald-500'
-                          : subtleBtnCls
+                      onClick={() => onPlayNow(track.id)}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                    >
+                      <img
+                        src={track.thumbnail}
+                        alt=""
+                        className="w-10 h-7 rounded-md object-cover shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold truncate">{track.title}</div>
+                        <div className={`text-[10px] truncate ${mutedCls}`}>
+                          {track.artist} · {track.addedBy}
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onVoteTrack(track.id)}
+                      className={`h-7 px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 shrink-0 ${
+                        hasVoted ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
                       }`}
                     >
-                      <Compass className="w-3 h-3" />
-                      <span>{isGpsActive ? t.activeGps : t.useGps}</span>
+                      <ThumbsUp className="w-3 h-3" />
+                      <span>{track.votes}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveTrack(track.id)}
+                      className="p-1.5 rounded-lg opacity-60 hover:opacity-100 hover:text-red-500 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Optional YouTube API Key for keyword search on GitHub Pages */}
-          <div className={`pt-2.5 border-t shrink-0 ${dividerCls}`}>
-            <label className={`text-[10px] font-semibold flex items-center gap-1 mb-1.5 ${mutedCls}`}>
-              <KeyRound className="w-3 h-3" />
-              <span>{t.ytKeyLabel}</span>
-            </label>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="password"
-                value={keyDraft}
-                onChange={(e) => setKeyDraft(e.target.value)}
-                placeholder="AIza..."
-                className={`flex-1 h-8 px-2.5 rounded-lg text-xs outline-none border ${
-                  isDark
-                    ? 'bg-black/35 border-white/10 text-white'
-                    : 'bg-white border-black/10 text-[#171A20]'
-                }`}
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  onSaveYtApiKey(keyDraft.trim());
-                  setKeySaved(true);
-                  window.setTimeout(() => setKeySaved(false), 1800);
-                }}
-                className="h-8 px-2.5 rounded-lg bg-[#3E6AE1] text-white text-[11px] font-semibold shrink-0"
-              >
-                {keySaved ? t.ytKeySaved : 'Save'}
-              </button>
+                );
+              })}
             </div>
           </div>
         </div>
-      )}
-    </aside>
+
+        {/* Connected Devices Tab */}
+        {activeTab === 'devices' && (
+          <div className="flex-1 min-h-0 flex flex-col p-3.5 gap-3 overflow-hidden">
+            <button
+              type="button"
+              onClick={onOpenQr}
+              className="w-full h-10 rounded-xl bg-[#3E6AE1] hover:bg-[#3457B2] text-white text-xs font-semibold flex items-center justify-center gap-2 shrink-0 transition active:scale-[0.98]"
+            >
+              <QrCode className="w-4 h-4" />
+              <span>{t.pairPhone}</span>
+            </button>
+
+            <div className={`text-[11px] font-semibold shrink-0 ${mutedCls}`}>
+              {t.connectedDevices} ({devices.length})
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto hud-scroll flex flex-col gap-2">
+              {devices.length === 0 && (
+                <div className={`text-xs text-center py-8 px-3 rounded-xl ${subtleBtnCls} ${mutedCls}`}>
+                  {t.noDevices}
+                </div>
+              )}
+
+              {devices.map((dev) => {
+                const isGpsActive = activeGpsDeviceId === dev.deviceId;
+                return (
+                  <div
+                    key={dev.deviceId}
+                    className={`p-2.5 rounded-xl border flex flex-col gap-2 ${
+                      isGpsActive
+                        ? 'border-emerald-500/40 bg-emerald-500/10'
+                        : `${dividerCls} ${subtleBtnCls}`
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                          <span className="text-xs font-bold truncate">{dev.deviceName}</span>
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded ${subtleBtnCls}`}>
+                            {dev.platform}
+                          </span>
+                        </div>
+                        <div className={`text-[10px] mt-0.5 truncate ${mutedCls}`}>
+                          {dev.lastCommand || 'Connected'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onKickDevice(dev.deviceId)}
+                        title={t.disconnect}
+                        className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/15 shrink-0"
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSelectGpsDevice(isGpsActive ? null : dev.deviceId)}
+                        className={`flex-1 h-7 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition ${
+                          isGpsActive
+                            ? 'bg-emerald-600 text-white'
+                            : dev.gpsSharing
+                            ? 'bg-emerald-500/20 text-emerald-500'
+                            : subtleBtnCls
+                        }`}
+                      >
+                        <Compass className="w-3 h-3" />
+                        <span>{isGpsActive ? t.activeGps : t.useGps}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className={`pt-2.5 border-t shrink-0 ${dividerCls}`}>
+              <label className={`text-[10px] font-semibold flex items-center gap-1 mb-1.5 ${mutedCls}`}>
+                <KeyRound className="w-3 h-3" />
+                <span>{t.ytKeyLabel}</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="password"
+                  value={keyDraft}
+                  onChange={(e) => setKeyDraft(e.target.value)}
+                  placeholder="AIza..."
+                  className={`flex-1 h-8 px-2.5 rounded-lg text-xs outline-none border ${
+                    isDark
+                      ? 'bg-black/35 border-white/10 text-white'
+                      : 'bg-white border-black/10 text-[#171A20]'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveYtApiKey(keyDraft.trim());
+                    setKeySaved(true);
+                    window.setTimeout(() => setKeySaved(false), 1800);
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-[#3E6AE1] text-white text-[11px] font-semibold shrink-0"
+                >
+                  {keySaved ? t.ytKeySaved : 'Save'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </aside>
+    </>
   );
 }
