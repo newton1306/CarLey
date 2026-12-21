@@ -83,17 +83,10 @@ export function MobileCompanionPage({
     }
   });
 
-  // Track visualViewport height so iOS keyboard smoothly shrinks scroll area without hiding top header
-  const [viewportHeight, setViewportHeight] = useState<number | null>(() =>
-    typeof window !== 'undefined' && window.visualViewport ? window.visualViewport.height : null
-  );
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
-
   const [localGps, setLocalGps] = useState<GpsPayload | null>(null);
   const [localWeather, setLocalWeather] = useState<WeatherInfo | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const prevPosRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
-  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
 
   // Music search
   const [songQuery, setSongQuery] = useState('');
@@ -110,36 +103,6 @@ export function MobileCompanionPage({
   const clientRef = useRef<PhonePeerClient | null>(null);
   const identityRef = useRef({ deviceName, gpsSharing });
   identityRef.current = { deviceName, gpsSharing };
-
-  useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-
-    const baselineHeight = Math.max(window.innerHeight, vv.height);
-    const syncViewport = () => {
-      setViewportHeight(vv.height);
-      setKeyboardOpen(baselineHeight - vv.height > 140);
-      // Prevent iOS Safari from shifting the outer document upward when focusing an input
-      if (window.scrollY !== 0 || vv.offsetTop !== 0) {
-        window.scrollTo(0, 0);
-      }
-    };
-
-    syncViewport();
-    vv.addEventListener('resize', syncViewport);
-    vv.addEventListener('scroll', syncViewport);
-    return () => {
-      vv.removeEventListener('resize', syncViewport);
-      vv.removeEventListener('scroll', syncViewport);
-    };
-  }, []);
-
-  const handleInputFocus = (el: HTMLElement) => {
-    window.setTimeout(() => {
-      window.scrollTo(0, 0);
-      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }, 180);
-  };
 
   useEffect(() => {
     saveDeviceRolePref('mobile');
@@ -330,8 +293,8 @@ export function MobileCompanionPage({
 
   const pageBg = isDark ? 'bg-[#111317] text-[#F4F5F7]' : 'bg-[#F4F5F7] text-[#171A20]';
   const headerBg = isDark
-    ? 'bg-[#111317]/95 border-white/[0.08]'
-    : 'bg-[#F4F5F7]/95 border-black/[0.08]';
+    ? 'bg-[#111317] border-white/[0.08]'
+    : 'bg-[#F4F5F7] border-black/[0.08]';
   const cardCls = isDark
     ? 'bg-[#181B21] border-white/[0.08]'
     : 'bg-white border-black/[0.08] shadow-xs';
@@ -346,14 +309,11 @@ export function MobileCompanionPage({
   const activeTabCls = isDark ? 'bg-[#2A2D35] text-white shadow-xs' : 'bg-[#F4F5F7] text-[#171A20] shadow-xs';
 
   return (
-    <div
-      style={{ height: viewportHeight ? `${viewportHeight}px` : '100dvh' }}
-      className={`w-full max-w-lg mx-auto flex flex-col overflow-hidden transition-colors ${pageBg}`}
-    >
-      {/* Safe-Area Pinned Top Header (never buried under notch or pushed offscreen by keyboard) */}
+    <div className={`min-h-[100dvh] w-full max-w-lg mx-auto flex flex-col ${pageBg}`}>
+      {/* Solid Sticky Header (no backdrop-blur flicker on iPhone 11) */}
       <header
         style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
-        className={`shrink-0 px-4 pb-3 border-b backdrop-blur-xl flex items-center justify-between gap-2 z-20 ${headerBg}`}
+        className={`sticky top-0 z-20 px-4 pb-3 border-b flex items-center justify-between gap-2 ${headerBg}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-[#3E6AE1]/15 text-[#3E6AE1] flex items-center justify-center shrink-0">
@@ -371,23 +331,12 @@ export function MobileCompanionPage({
             onClick={() =>
               setThemeMode((m) => (m === 'auto' ? 'day' : m === 'day' ? 'night' : 'auto'))
             }
-            className={`h-7 px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${subtleBtnCls}`}
+            className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${subtleBtnCls}`}
             title="Theme (Auto / Day / Night)"
           >
             {isDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
             <span>{themeMode === 'auto' ? 'Auto' : themeMode === 'day' ? 'Day' : 'Night'}</span>
           </button>
-
-          {onSwitchToIpad && (
-            <button
-              type="button"
-              onClick={onSwitchToIpad}
-              title="Switch to iPad Mode"
-              className={`h-7 w-7 rounded-lg flex items-center justify-center ${subtleBtnCls} ${mutedCls}`}
-            >
-              <Monitor className="w-3.5 h-3.5" />
-            </button>
-          )}
 
           <span
             className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 shrink-0 ${
@@ -418,21 +367,19 @@ export function MobileCompanionPage({
         </div>
       </header>
 
-      {/* Scrollable Body Area (shrinks smoothly when keyboard opens) */}
-      <div
-        ref={scrollAreaRef}
-        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 20px)' }}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pt-3 flex flex-col gap-3"
+      {/* Natural Document Scroll Body (60fps native iOS momentum scroll, zero jitter) */}
+      <main
+        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 28px)' }}
+        className="flex-1 px-4 pt-3.5 flex flex-col gap-3.5"
       >
-        {/* Device Name + Live Hub Telemetry (compact telemetry when keyboard open) */}
-        <section className={`rounded-2xl border p-3.5 flex flex-col gap-3 shrink-0 ${cardCls}`}>
+        {/* Device Name + Live Hub Telemetry */}
+        <section className={`rounded-2xl border p-3.5 flex flex-col gap-3 ${cardCls}`}>
           <div className="flex items-center gap-2">
             <span className={`text-xs shrink-0 ${mutedCls}`}>ชื่อเครื่อง:</span>
             <input
               type="text"
               value={deviceName}
               maxLength={24}
-              onFocus={(e) => handleInputFocus(e.currentTarget)}
               onChange={(e) => setDeviceName(e.target.value)}
               onBlur={() =>
                 clientRef.current?.send({
@@ -445,70 +392,66 @@ export function MobileCompanionPage({
             />
           </div>
 
-          {!keyboardOpen && (
-            <div className={`grid grid-cols-3 gap-2 pt-2.5 border-t text-center ${dividerCls}`}>
-              <div>
-                <div className={`text-[10px] ${mutedCls}`}>ความเร็วรถ</div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {Math.round(snapshot?.speedKmh ?? 0)}{' '}
-                  <span className={`text-[10px] ${mutedCls}`}>km/h</span>
-                </div>
-              </div>
-              <div>
-                <div className={`text-[10px] ${mutedCls}`}>ปลายทาง</div>
-                <div className="text-xs font-semibold truncate mt-1">
-                  {snapshot?.destinationName || '—'}
-                </div>
-              </div>
-              <div>
-                <div className={`text-[10px] ${mutedCls}`}>ถึงใน</div>
-                <div className="text-xs font-semibold tabular-nums mt-1">
-                  {snapshot?.destinationName
-                    ? `${formatDistance(snapshot.remainingMeters, 'th')} · ${formatDuration(snapshot.remainingSeconds, 'th')}`
-                    : '—'}
-                </div>
+          <div className={`grid grid-cols-3 gap-2 pt-2.5 border-t text-center ${dividerCls}`}>
+            <div>
+              <div className={`text-[10px] ${mutedCls}`}>ความเร็วรถ</div>
+              <div className="text-lg font-semibold tabular-nums">
+                {Math.round(snapshot?.speedKmh ?? 0)}{' '}
+                <span className={`text-[10px] ${mutedCls}`}>km/h</span>
               </div>
             </div>
-          )}
+            <div>
+              <div className={`text-[10px] ${mutedCls}`}>ปลายทาง</div>
+              <div className="text-xs font-semibold truncate mt-1">
+                {snapshot?.destinationName || '—'}
+              </div>
+            </div>
+            <div>
+              <div className={`text-[10px] ${mutedCls}`}>ถึงใน</div>
+              <div className="text-xs font-semibold tabular-nums mt-1">
+                {snapshot?.destinationName
+                  ? `${formatDistance(snapshot.remainingMeters, 'th')} · ${formatDuration(snapshot.remainingSeconds, 'th')}`
+                  : '—'}
+              </div>
+            </div>
+          </div>
         </section>
 
-        {/* GPS Sharing Switch (hidden while typing to maximize search/results room) */}
-        {!keyboardOpen && (
-          <section className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 shrink-0 ${cardCls}`}>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <Compass className={`w-4 h-4 ${gpsSharing ? 'text-emerald-500' : mutedCls}`} />
-                <span className="text-xs font-bold">ส่ง GPS จากเครื่องนี้ไปที่ iPad</span>
-                {isMyGpsActiveOnHub && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
-                    Active
-                  </span>
-                )}
-              </div>
-              <div className={`text-[11px] mt-0.5 ${mutedCls}`}>
-                {gpsError
-                  ? gpsError
-                  : gpsSharing && localGps
-                  ? `${Math.round(localGps.speedKmh ?? 0)} km/h · ±${Math.round(localGps.accuracy)} m`
-                  : gpsSharing
-                  ? 'กำลังจับสัญญาณ GPS มือถือ...'
-                  : 'ปิดการส่ง GPS (ใช้ควบคุมเพลง/นำทางอย่างเดียว)'}
-              </div>
+        {/* GPS Sharing Switch */}
+        <section className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 ${cardCls}`}>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Compass className={`w-4 h-4 ${gpsSharing ? 'text-emerald-500' : mutedCls}`} />
+              <span className="text-xs font-bold">ส่ง GPS จากเครื่องนี้ไปที่ iPad</span>
+              {isMyGpsActiveOnHub && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-semibold">
+                  Active
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => setGpsSharing((v) => !v)}
-              className={`h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 transition ${
-                gpsSharing ? 'bg-emerald-600 text-white' : subtleBtnCls
-              }`}
-            >
-              {gpsSharing ? 'ON' : 'OFF'}
-            </button>
-          </section>
-        )}
+            <div className={`text-[11px] mt-0.5 ${mutedCls}`}>
+              {gpsError
+                ? gpsError
+                : gpsSharing && localGps
+                ? `${Math.round(localGps.speedKmh ?? 0)} km/h · ±${Math.round(localGps.accuracy)} m`
+                : gpsSharing
+                ? 'กำลังจับสัญญาณ GPS มือถือ...'
+                : 'ปิดการส่ง GPS (ใช้ควบคุมเพลง/นำทางอย่างเดียว)'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGpsSharing((v) => !v)}
+            className={`h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 ${
+              gpsSharing ? 'bg-emerald-600 text-white' : subtleBtnCls
+            }`}
+          >
+            {gpsSharing ? 'ON' : 'OFF'}
+          </button>
+        </section>
 
         {/* Unified Segmented Navigation Tabs */}
-        <div className={`grid grid-cols-3 p-1 rounded-xl border shrink-0 ${cardCls}`}>
+        <div className={`grid grid-cols-3 p-1 rounded-xl border ${cardCls}`}>
           <button
             type="button"
             onClick={() => setActiveTab('music')}
@@ -550,9 +493,8 @@ export function MobileCompanionPage({
                 <input
                   type="text"
                   value={songQuery}
-                  onFocus={(e) => handleInputFocus(e.currentTarget)}
                   onChange={(e) => setSongQuery(e.target.value)}
-                  placeholder="วางลิงก์ YouTube Music หรือค้นหา..."
+                  placeholder="วางลิงก์ YT Music หรือค้นหา..."
                   className={`w-full h-11 pl-9 pr-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
                 />
               </div>
@@ -738,9 +680,8 @@ export function MobileCompanionPage({
                 <input
                   type="text"
                   value={placeQuery}
-                  onFocus={(e) => handleInputFocus(e.currentTarget)}
                   onChange={(e) => setPlaceQuery(e.target.value)}
-                  placeholder="ค้นหาจุดหมายเพื่อส่งไปหน้าจอ iPad..."
+                  placeholder="ค้นหาจุดหมายไปที่ iPad..."
                   className={`w-full h-11 pl-9 pr-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
                 />
               </div>
@@ -838,7 +779,21 @@ export function MobileCompanionPage({
             ))}
           </div>
         )}
-      </div>
+
+        {/* Subtle Footer Action */}
+        {onSwitchToIpad && (
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              onClick={onSwitchToIpad}
+              className={`h-8 px-3 rounded-lg text-[11px] font-medium flex items-center gap-1.5 ${mutedCls} hover:opacity-80`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span>สลับเป็นโหมด iPad Dashboard</span>
+            </button>
+          </div>
+        )}
+      </main>
     </div>
   );
 }
