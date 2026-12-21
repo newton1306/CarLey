@@ -505,3 +505,62 @@ export function saveLastGps(gps: GpsPayload): void {
     // Ignore
   }
 }
+
+export function upsertSavedPlace(
+  existing: SavedPlace[],
+  input: {
+    id?: string;
+    name: string;
+    lat: number;
+    lng: number;
+    address?: string;
+    kind: 'home' | 'work' | 'favorite';
+  },
+  now = Date.now()
+): SavedPlace[] {
+  const cleanName = input.name.trim() || (input.kind === 'home' ? 'Home' : input.kind === 'work' ? 'Work' : 'Saved Place');
+  if (input.kind === 'home' || input.kind === 'work') {
+    const entry: SavedPlace = {
+      id: `${input.kind}-${now}`,
+      name: cleanName,
+      lat: input.lat,
+      lng: input.lng,
+      address: input.address,
+      kind: input.kind,
+    };
+    return [...existing.filter((f) => f.kind !== input.kind), entry];
+  }
+
+  const nearSameSpot = (a: SavedPlace) =>
+    a.kind === 'favorite' &&
+    Math.abs(a.lat - input.lat) < 0.00025 &&
+    Math.abs(a.lng - input.lng) < 0.00025;
+
+  const entry: SavedPlace = {
+    id: input.id || `fav-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    lat: input.lat,
+    lng: input.lng,
+    address: input.address,
+    kind: 'favorite',
+  };
+
+  const filtered = existing.filter(
+    (item) => item.id !== entry.id && !nearSameSpot(item)
+  );
+  return [entry, ...filtered].slice(0, 30);
+}
+
+export function removeSavedPlace(existing: SavedPlace[], id: string): SavedPlace[] {
+  return existing.filter((item) => item.id !== id);
+}
+
+export function renameSavedPlace(
+  existing: SavedPlace[],
+  id: string,
+  nextName: string
+): SavedPlace[] {
+  const trimmed = nextName.trim();
+  if (!trimmed) return existing;
+  return existing.map((item) => (item.id === id ? { ...item, name: trimmed } : item));
+}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeBearing,
   distanceToPolylineMeters,
+  extractYouTubePlaylistId,
   extractYouTubeVideoId,
   haversineDistanceMeters,
 } from './geo.js';
@@ -40,5 +41,18 @@ describe('geo & YouTube utilities', () => {
     expect(extractYouTubeVideoId('https://youtu.be/9bZkp7q19f0?t=10')).toBe('9bZkp7q19f0');
     expect(extractYouTubeVideoId('https://www.youtube.com/shorts/abcdefghijk')).toBe('abcdefghijk');
     expect(extractYouTubeVideoId('not-a-valid-url')).toBeNull();
+  });
+
+  it('extracts YouTube / YT Music playlist IDs from playlist URLs, watch+list links, and bare IDs', () => {
+    expect(
+      extractYouTubePlaylistId('https://music.youtube.com/playlist?list=PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj')
+    ).toBe('PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj');
+    expect(
+      extractYouTubePlaylistId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=OLAK5uy_k9XYZ1234567890')
+    ).toBe('OLAK5uy_k9XYZ1234567890');
+    expect(extractYouTubePlaylistId('PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj')).toBe(
+      'PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj'
+    );
+    expect(extractYouTubePlaylistId('not-a-playlist')).toBeNull();
   });
 });

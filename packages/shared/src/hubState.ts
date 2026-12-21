@@ -8,6 +8,10 @@ export interface MusicState {
 
 export type MusicAction =
   | { type: 'music:add'; track: Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'> }
+  | {
+      type: 'music:add_batch';
+      tracks: Array<Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'>>;
+    }
   | { type: 'music:remove'; trackId: string }
   | { type: 'music:vote'; trackId: string; clientId: string }
   | { type: 'music:play_now'; trackId: string }
@@ -61,6 +65,41 @@ export function applyMusicAction(
       return {
         ...state,
         queue: sortQueue([...state.queue, newTrack]),
+      };
+    }
+
+    case 'music:add_batch': {
+      if (!action.tracks.length) return state;
+      const seen = new Set<string>(state.queue.map((t) => t.videoId));
+      if (state.playback.currentTrack) seen.add(state.playback.currentTrack.videoId);
+
+      const newTracks: QueueTrack[] = [];
+      action.tracks.forEach((track, idx) => {
+        if (!track.videoId || seen.has(track.videoId)) return;
+        seen.add(track.videoId);
+        newTracks.push({
+          ...track,
+          id: `${now}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+          votes: 1,
+          votedBy: [],
+          addedAt: now + idx,
+        });
+      });
+
+      if (newTracks.length === 0) return state;
+
+      if (!state.playback.currentTrack) {
+        const [first, ...rest] = newTracks;
+        return {
+          ...state,
+          queue: sortQueue([...state.queue, ...rest]),
+          playback: { currentTrack: first, isPlaying: true, updatedAt: now },
+        };
+      }
+
+      return {
+        ...state,
+        queue: sortQueue([...state.queue, ...newTracks]),
       };
     }
 

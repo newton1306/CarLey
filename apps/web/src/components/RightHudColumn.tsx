@@ -19,6 +19,7 @@ import {
   UserX,
 } from 'lucide-react';
 import {
+  extractYouTubePlaylistId,
   extractYouTubeVideoId,
   type ConnectedPhoneDevice,
   type PlaybackState,
@@ -26,14 +27,12 @@ import {
 } from '@car-dash/shared';
 import type { Language } from '../i18n';
 import { TRANSLATIONS } from '../i18n';
-import { searchYouTubeTracks, type YouTubeTrackCandidate } from '../services/youtube';
-
-declare global {
-  interface Window {
-    YT?: any;
-    onYouTubeIframeAPIReady?: () => void;
-  }
-}
+import {
+  loadYouTubeIframeApi,
+  resolvePlaylistTracks,
+  searchYouTubeTracks,
+  type YouTubeTrackCandidate,
+} from '../services/youtube';
 
 export type RightPanelTab = 'media' | 'devices';
 
@@ -54,48 +53,13 @@ interface RightHudColumnProps {
   onSelectGpsDevice: (deviceId: string | null) => void;
   onKickDevice: (deviceId: string) => void;
   onAddTrack: (track: Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'>) => void;
+  onAddTracksBatch: (tracks: Array<Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'>>) => void;
   onRemoveTrack: (trackId: string) => void;
   onVoteTrack: (trackId: string) => void;
   onPlayNow: (trackId: string) => void;
   onControl: (action: 'play' | 'pause' | 'next' | 'prev' | 'sync_state', isPlaying?: boolean) => void;
   onOpenQr: () => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
-}
-
-let ytApiPromise: Promise<void> | null = null;
-function loadYouTubeIframeApi(): Promise<void> {
-  if (window.YT?.Player) return Promise.resolve();
-  if (ytApiPromise) return ytApiPromise;
-
-  ytApiPromise = new Promise((resolve, reject) => {
-    const existingScript = document.querySelector<HTMLScriptElement>(
-      'script[src="https://www.youtube.com/iframe_api"]'
-    );
-    const timeout = window.setTimeout(() => {
-      ytApiPromise = null;
-      reject(new Error('YouTube IFrame API load timeout'));
-    }, 10000);
-
-    const prev = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      clearTimeout(timeout);
-      prev?.();
-      resolve();
-    };
-
-    const tag = existingScript ?? document.createElement('script');
-    tag.onerror = () => {
-      clearTimeout(timeout);
-      ytApiPromise = null;
-      reject(new Error('YouTube IFrame API failed to load'));
-    };
-
-    if (!existingScript) {
-      tag.src = 'https://www.youtube.com/iframe_api';
-      document.head.appendChild(tag);
-    }
-  });
-  return ytApiPromise;
 }
 
 export function RightHudColumn({
@@ -115,6 +79,7 @@ export function RightHudColumn({
   onSelectGpsDevice,
   onKickDevice,
   onAddTrack,
+  onAddTracksBatch,
   onRemoveTrack,
   onVoteTrack,
   onPlayNow,
@@ -145,6 +110,10 @@ export function RightHudColumn({
   const [searchInput, setSearchInput] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<YouTubeTrackCandidate[]>([]);
+  const [pendingPlaylist, setPendingPlaylist] = useState<{
+    tracks: YouTubeTrackCandidate[];
+    title?: string;
+  } | null>(null);
   const [searchStatusMsg, setSearchStatusMsg] = useState<string | null>(null);
   const [keyDraft, setKeyDraft] = useState(ytApiKey);
   const [keySaved, setKeySaved] = useState(false);
@@ -329,13 +298,83 @@ export function RightHudColumn({
     onNotify?.(t.ytAdded, 'success');
   };
 
+  const enqueueBatch = (items: YouTubeTrackCandidate[]) => {
+    const existingIds = new Set<string>(queue.map((q) => q.videoId));
+    if (playback.currentTrack?.videoId) existingIds.add(playback.currentTrack.videoId);
+    const fresh = items.filter((item) => !existingIds.has(item.videoId));
+    if (fresh.length === 0) {
+      onNotify?.(t.ytDuplicate, 'info');
+      return;
+    }
+    onAddTracksBatch(
+      fresh.map((item) => ({
+        videoId: item.videoId,
+        title: item.title,
+        artist: item.artist,
+        thumbnail: item.thumbnail,
+        durationSec: item.durationSec,
+        addedBy: 'iPad',
+      }))
+    );
+    onNotify?.(`${t.playlistAdded} (+${fresh.length})`, 'success');
+  };
+
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchInput.trim();
     if (!q) return;
     setSearching(true);
+    setPendingPlaylist(null);
     setSearchStatusMsg(null);
     try {
+      const playlistId = extractYouTubePlaylistId(q);
+      const videoId = extractYouTubeVideoId(q);
+
+      if (playlistId) {
+        setSearchStatusMsg(t.playlistResolving);
+        const isPurePlaylist = !videoId || /\/playlist\b/i.test(q);
+        const [playlistRes, singleRes] = await Promise.all([
+          resolvePlaylistTracks(playlistId, ytApiKey, videoId ?? undefined),
+          !isPurePlaylist && videoId ? searchYouTubeTracks(q, ytApiKey) : Promise.resolve(null),
+        ]);
+
+        if (playlistRes.error === 'invalid_key' || singleRes?.error === 'invalid_key') {
+          setSearchResults([]);
+          setSearchStatusMsg(t.ytKeyInvalid);
+          onNotify?.(t.ytKeyInvalid, 'error');
+          return;
+        }
+
+        if (isPurePlaylist) {
+          if (playlistRes.tracks.length > 0) {
+            enqueueBatch(playlistRes.tracks);
+            setSearchInput('');
+            setSearchResults([]);
+            setSearchStatusMsg(null);
+          } else {
+            setSearchResults([]);
+            setSearchStatusMsg(t.playlistEmpty);
+          }
+          return;
+        }
+
+        // Video link with &list=...: show the song result + option to add full playlist
+        const singleTracks = singleRes?.results ?? [];
+        if (playlistRes.tracks.length > 1) {
+          setPendingPlaylist({ tracks: playlistRes.tracks, title: playlistRes.title });
+          setSearchResults(singleTracks.length > 0 ? singleTracks : [playlistRes.tracks[0]]);
+          setSearchStatusMsg(null);
+          return;
+        }
+        if (singleTracks.length === 1) {
+          enqueueCandidate(singleTracks[0]);
+          setSearchInput('');
+          setSearchResults([]);
+          setSearchStatusMsg(null);
+          return;
+        }
+      }
+
       const { results, error } = await searchYouTubeTracks(q, ytApiKey);
       if (error === 'invalid_key') {
         setSearchResults([]);
@@ -348,7 +387,7 @@ export function RightHudColumn({
         setSearchStatusMsg(t.searchError);
         return;
       }
-      if (results.length === 1 && extractYouTubeVideoId(q)) {
+      if (results.length === 1 && videoId) {
         enqueueCandidate(results[0]);
         setSearchInput('');
         setSearchResults([]);
@@ -622,6 +661,7 @@ export function RightHudColumn({
                   onChange={(e) => {
                     setSearchInput(e.target.value);
                     if (searchStatusMsg) setSearchStatusMsg(null);
+                    if (pendingPlaylist) setPendingPlaylist(null);
                   }}
                   placeholder={t.addSongPlaceholder}
                   aria-label={t.addSongPlaceholder}
@@ -647,6 +687,25 @@ export function RightHudColumn({
                 </div>
               )}
 
+              {pendingPlaylist && pendingPlaylist.tracks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    enqueueBatch(pendingPlaylist.tracks);
+                    setPendingPlaylist(null);
+                    setSearchResults([]);
+                    setSearchInput('');
+                    setSearchStatusMsg(null);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-[#3E6AE1] hover:bg-[#3457B2] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 transition"
+                >
+                  <ListMusic className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {t.playlistDetectedBtn} ({pendingPlaylist.tracks.length})
+                  </span>
+                </button>
+              )}
+
               {searchResults.length > 0 && (
                 <div
                   className={`flex flex-col gap-1 max-h-36 overflow-y-auto hud-scroll pb-2 border-b shrink-0 ${dividerCls}`}
@@ -657,6 +716,7 @@ export function RightHudColumn({
                       type="button"
                       onClick={() => {
                         enqueueCandidate(item);
+                        setPendingPlaylist(null);
                         setSearchResults([]);
                         setSearchInput('');
                         setSearchStatusMsg(null);

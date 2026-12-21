@@ -78,6 +78,18 @@ export type PhoneToHubMessage =
       track: Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'>;
       deviceName?: string;
     }
+  | {
+      type: 'music:add_batch';
+      tracks: Array<Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'>>;
+      deviceName?: string;
+    }
+  | {
+      type: 'music:add_playlist';
+      playlistId: string;
+      startVideoId?: string;
+      addedBy: string;
+      deviceName?: string;
+    }
   | { type: 'music:remove'; trackId: string; deviceName?: string }
   | { type: 'music:vote'; trackId: string; clientId: string }
   | { type: 'music:play_now'; trackId: string; deviceName?: string }

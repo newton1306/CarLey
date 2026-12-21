@@ -9,12 +9,15 @@ import {
   loadPersistedRoute,
   loadPersistedTrip,
   loadSettings,
+  removeSavedPlace,
+  renameSavedPlace,
   saveFavorites,
   saveParkingSpot,
   savePersistedMusicState,
   savePersistedRoute,
   savePersistedTrip,
   saveSettings,
+  upsertSavedPlace,
 } from './storage';
 import type { ActiveRoute } from './navigation';
 
@@ -186,5 +189,45 @@ describe('storage service guards & TTLs', () => {
 
     saveParkingSpot({ lat: 13.7, lng: 100.5, savedAt: 12345 });
     expect(loadParkingSpot()?.savedAt).toBe(12345);
+  });
+
+  it('upserts, renames, and removes custom saved places while keeping single home/work', () => {
+    let list = upsertSavedPlace([], {
+      name: 'บ้านหลังแรก',
+      lat: 13.7,
+      lng: 100.5,
+      kind: 'home',
+    }, 100);
+    list = upsertSavedPlace(list, {
+      name: 'บ้านใหม่',
+      lat: 13.71,
+      lng: 100.51,
+      kind: 'home',
+    }, 200);
+    expect(list.filter((p) => p.kind === 'home')).toHaveLength(1);
+    expect(list[0].name).toBe('บ้านใหม่');
+
+    list = upsertSavedPlace(list, {
+      name: 'ร้านกาแฟประจำ',
+      lat: 13.74,
+      lng: 100.54,
+      address: 'Sukhumvit',
+      kind: 'favorite',
+    }, 300);
+    list = upsertSavedPlace(list, {
+      name: 'บ้านแฟน',
+      lat: 13.75,
+      lng: 100.55,
+      kind: 'favorite',
+    }, 400);
+    expect(list).toHaveLength(3);
+
+    const cafe = list.find((p) => p.name === 'ร้านกาแฟประจำ')!;
+    list = renameSavedPlace(list, cafe.id, 'คาเฟ่ลับ');
+    expect(list.find((p) => p.id === cafe.id)?.name).toBe('คาเฟ่ลับ');
+
+    list = removeSavedPlace(list, cafe.id);
+    expect(list.some((p) => p.id === cafe.id)).toBe(false);
+    expect(list).toHaveLength(2);
   });
 });

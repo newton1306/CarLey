@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BookmarkPlus,
   Check,
   ClipboardPaste,
   Compass,
   Download,
   ExternalLink,
   ListMusic,
+  MapPin,
   Moon,
   Navigation,
   Pause,
@@ -20,11 +22,14 @@ import {
   Smartphone,
   Sun,
   ThumbsUp,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import {
   computeBearing,
+  extractYouTubePlaylistId,
+  extractYouTubeVideoId,
   haversineDistanceMeters,
   type GpsPayload,
   type HubSnapshot,
@@ -36,15 +41,24 @@ import {
   detectDefaultDeviceName,
   getOrCreateClientId,
   getOrCreateTabDeviceId,
+  loadFavorites,
   loadMobileGpsSharing,
+  removeSavedPlace,
   saveDeviceName,
+  saveFavorites,
   saveMobileGpsSharing,
   savePairedRoom,
+  upsertSavedPlace,
+  type SavedPlace,
   type ThemeMode,
 } from '../services/storage';
 import { wakeLockController } from '../services/wakeLock';
 import { fetchWeather, type WeatherInfo } from '../services/weather';
-import { searchYouTubeTracks, type YouTubeTrackCandidate } from '../services/youtube';
+import {
+  resolvePlaylistTracks,
+  searchYouTubeTracks,
+  type YouTubeTrackCandidate,
+} from '../services/youtube';
 
 type MobileTab = 'music' | 'nav' | 'devices';
 type SearchSheetKind = null | 'music' | 'nav';
@@ -133,15 +147,26 @@ export function MobileCompanionPage({
   const [songQuery, setSongQuery] = useState('');
   const [songSearching, setSongSearching] = useState(false);
   const [songResults, setSongResults] = useState<YouTubeTrackCandidate[]>([]);
+  const [pendingPlaylist, setPendingPlaylist] = useState<{
+    playlistId: string;
+    startVideoId?: string;
+    tracks: YouTubeTrackCandidate[];
+    title?: string;
+  } | null>(null);
   const [songSearchMsg, setSongSearchMsg] = useState<string | null>(null);
   const [pendingAddedIds, setPendingAddedIds] = useState<Set<string>>(() => new Set());
 
-  // Nav search
+  // Nav search & Saved Places
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeSearching, setPlaceSearching] = useState(false);
   const [placeResults, setPlaceResults] = useState<PlaceSuggestion[]>([]);
   const [placeSearchMsg, setPlaceSearchMsg] = useState<string | null>(null);
   const [sentNavId, setSentNavId] = useState<string | null>(null);
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>(() => loadFavorites());
+  const [savingPlaceDraft, setSavingPlaceDraft] = useState<{
+    place: PlaceSuggestion;
+    name: string;
+  } | null>(null);
   const placeAbortRef = useRef<AbortController | null>(null);
 
   const clientRef = useRef<PhonePeerClient | null>(null);
@@ -353,16 +378,135 @@ export function MobileCompanionPage({
     [showNotice]
   );
 
+  const sendPlaylistToHub = (
+    playlistId: string,
+    tracks: YouTubeTrackCandidate[],
+    startVideoId?: string
+  ) => {
+    const sender = deviceName.trim() || 'Phone';
+    if (tracks.length > 0) {
+      const ok = sendToHub({
+        type: 'music:add_batch',
+        tracks: tracks.map((t) => ({
+          videoId: t.videoId,
+          title: t.title,
+          artist: t.artist,
+          thumbnail: t.thumbnail,
+          durationSec: t.durationSec,
+          addedBy: sender,
+        })),
+        deviceName: sender,
+      });
+      if (ok) {
+        showNotice(`เพิ่ม ${tracks.length} เพลงจาก Playlist ลงคิวแล้ว`, 'success');
+        setPendingPlaylist(null);
+        setSongResults([]);
+        setSongQuery('');
+        setSearchSheet(null);
+      }
+      return ok;
+    }
+
+    const ok = sendToHub({
+      type: 'music:add_playlist',
+      playlistId,
+      startVideoId,
+      addedBy: sender,
+    });
+    if (ok) {
+      showNotice('ส่ง Playlist ให้ iPad โหลดคิวเพลงแล้ว', 'success');
+      setPendingPlaylist(null);
+      setSongResults([]);
+      setSongQuery('');
+      setSearchSheet(null);
+    }
+    return ok;
+  };
+
+  const confirmSavePlace = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!savingPlaceDraft) return;
+    const finalName = savingPlaceDraft.name.trim() || savingPlaceDraft.place.name;
+    const next = upsertSavedPlace(savedPlaces, {
+      name: finalName,
+      lat: savingPlaceDraft.place.lat,
+      lng: savingPlaceDraft.place.lng,
+      address: savingPlaceDraft.place.subtitle,
+      kind: 'favorite',
+    });
+    setSavedPlaces(next);
+    saveFavorites(next);
+    setSavingPlaceDraft(null);
+    showNotice(`บันทึก "${finalName}" แล้ว`, 'success');
+  };
+
+  const deleteSavedPlaceById = (id: string) => {
+    const next = removeSavedPlace(savedPlaces, id);
+    setSavedPlaces(next);
+    saveFavorites(next);
+    showNotice('ลบสถานที่ที่บันทึกไว้แล้ว', 'info');
+  };
+
   const runSongSearch = async (queryText: string) => {
     const q = queryText.trim();
     if (!q) {
       setSongResults([]);
+      setPendingPlaylist(null);
       setSongSearchMsg(null);
       return;
     }
     setSongSearching(true);
+    setPendingPlaylist(null);
     setSongSearchMsg(null);
     try {
+      const playlistId = extractYouTubePlaylistId(q);
+      const videoId = extractYouTubeVideoId(q);
+
+      if (playlistId) {
+        const isPurePlaylist = !videoId || /\/playlist\b/i.test(q);
+        const [plRes, singleRes] = await Promise.all([
+          resolvePlaylistTracks(playlistId, snapshot?.ytApiKey, videoId ?? undefined),
+          !isPurePlaylist && videoId ? searchYouTubeTracks(q, snapshot?.ytApiKey) : Promise.resolve(null),
+        ]);
+
+        if (plRes.error === 'invalid_key' || singleRes?.error === 'invalid_key') {
+          setSongSearchMsg('YouTube API Key ไม่ถูกต้อง (ตรวจสอบในการตั้งค่าบน iPad)');
+          return;
+        }
+
+        if (isPurePlaylist) {
+          setSongResults(plRes.tracks);
+          setPendingPlaylist({
+            playlistId,
+            startVideoId: videoId ?? undefined,
+            tracks: plRes.tracks,
+            title: plRes.title,
+          });
+          setSongSearchMsg(
+            plRes.tracks.length === 0
+              ? 'ยังไม่พบรายชื่อเพลงอัตโนมัติ — กดปุ่มด้านบนเพื่อส่ง Playlist ให้ iPad โหลดคิวได้เลย'
+              : null
+          );
+          return;
+        }
+
+        const singleTracks = singleRes?.results ?? [];
+        setPendingPlaylist({
+          playlistId,
+          startVideoId: videoId ?? undefined,
+          tracks: plRes.tracks,
+          title: plRes.title,
+        });
+        if (singleTracks.length > 0) {
+          setSongResults(singleTracks);
+          return;
+        }
+        if (plRes.tracks.length > 0) {
+          setSongResults(plRes.tracks);
+          return;
+        }
+      }
+
       const { results, error } = await searchYouTubeTracks(q, snapshot?.ytApiKey);
       setSongResults(results);
       if (error === 'invalid_key') {
@@ -739,7 +883,7 @@ export function MobileCompanionPage({
               >
                 <Search className={`w-4 h-4 shrink-0 ${mutedCls}`} />
                 <span className={`text-xs font-medium truncate ${mutedCls}`}>
-                  {songQuery || 'วางลิงก์ YT Music หรือค้นหาเพลง...'}
+                  {songQuery || 'วางลิงก์เพลง / Playlist YT Music หรือค้นหา...'}
                 </span>
               </button>
               <button
@@ -760,7 +904,7 @@ export function MobileCompanionPage({
               className="text-[11px] text-[#3E6AE1] flex items-center gap-1 self-end"
             >
               <ExternalLink className="w-3 h-3" />
-              <span>เปิด YouTube Music เพื่อคัดลอกลิงก์เพลง</span>
+              <span>เปิด YouTube Music เพื่อคัดลอกลิงก์เพลง / Playlist</span>
             </a>
 
             <div className={`rounded-2xl border p-3.5 flex flex-col gap-2.5 ${cardCls}`}>
@@ -870,19 +1014,94 @@ export function MobileCompanionPage({
           </div>
         )}
 
-        {/* Tab 2: Remote Destination Search -> Push to iPad */}
+        {/* Tab 2: Remote Destination Search & Saved Places -> Push to iPad */}
         {activeTab === 'nav' && (
           <div className="flex flex-col gap-3">
-            <button
-              type="button"
-              onClick={() => setSearchSheet('nav')}
-              className={`w-full h-11 px-3.5 rounded-xl border flex items-center gap-2.5 text-left ${cardCls}`}
-            >
-              <Search className={`w-4 h-4 shrink-0 ${mutedCls}`} />
-              <span className={`text-xs font-medium truncate ${mutedCls}`}>
-                {placeQuery || 'แตะเพื่อค้นหาจุดหมายส่งไปที่ iPad...'}
-              </span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSearchSheet('nav')}
+                className={`flex-1 min-w-0 h-11 px-3.5 rounded-xl border flex items-center gap-2.5 text-left ${cardCls}`}
+              >
+                <Search className={`w-4 h-4 shrink-0 ${mutedCls}`} />
+                <span className={`text-xs font-medium truncate ${mutedCls}`}>
+                  {placeQuery || 'แตะเพื่อค้นหาจุดหมายส่งไปที่ iPad...'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!localGps) {
+                    showNotice('กำลังรอสัญญาณ GPS ของเครื่องนี้สักครู่...', 'info');
+                    return;
+                  }
+                  setSavingPlaceDraft({
+                    place: {
+                      id: `here-${Date.now()}`,
+                      name: 'ตำแหน่งปัจจุบัน',
+                      subtitle: `${localGps.lat.toFixed(5)}, ${localGps.lng.toFixed(5)}`,
+                      lat: localGps.lat,
+                      lng: localGps.lng,
+                    },
+                    name: '',
+                  });
+                }}
+                title="บันทึกตำแหน่งปัจจุบัน"
+                className={`h-11 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 ${cardCls}`}
+              >
+                <BookmarkPlus className="w-4 h-4 text-[#3E6AE1]" />
+                <span>เซฟตำแหน่งนี้</span>
+              </button>
+            </div>
+
+            {savingPlaceDraft && !searchSheet && (
+              <form
+                onSubmit={confirmSavePlace}
+                className={`p-3 rounded-2xl border flex flex-col gap-2 ${cardCls}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#3E6AE1] flex items-center gap-1.5">
+                    <BookmarkPlus className="w-4 h-4" />
+                    <span>ตั้งชื่อสถานที่ที่บันทึก</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSavingPlaceDraft(null)}
+                    aria-label="Cancel saving place"
+                    className={`p-1 rounded-lg ${mutedCls}`}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={40}
+                  value={savingPlaceDraft.name}
+                  onChange={(e) =>
+                    setSavingPlaceDraft((d) => (d ? { ...d, name: e.target.value } : null))
+                  }
+                  placeholder="ตั้งชื่อสถานที่ (เช่น บ้านแฟน, คาเฟ่)"
+                  className={`h-10 px-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSavingPlaceDraft(null)}
+                    className={`h-9 px-3 rounded-xl text-xs font-semibold ${subtleBtnCls}`}
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    className="h-9 px-4 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold flex items-center gap-1"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>บันทึก</span>
+                  </button>
+                </div>
+              </form>
+            )}
 
             {snapshot?.destinationName && (
               <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${cardCls}`}>
@@ -899,6 +1118,63 @@ export function MobileCompanionPage({
                 </button>
               </div>
             )}
+
+            {/* Saved Places on Mobile */}
+            <div className="flex flex-col gap-1.5">
+              <div className={`text-[11px] font-semibold ${mutedCls}`}>
+                สถานที่ที่บันทึกไว้ ({savedPlaces.length})
+              </div>
+              {savedPlaces.length === 0 ? (
+                <div className={`p-4 rounded-xl border text-center text-xs ${cardCls} ${mutedCls}`}>
+                  ยังไม่มีสถานที่บันทึกไว้ — ค้นหาจุดหมายหรือกด "เซฟตำแหน่งนี้"
+                </div>
+              ) : (
+                savedPlaces.map((place) => (
+                  <div
+                    key={place.id}
+                    className={`flex items-center gap-2 p-2.5 rounded-xl border ${cardCls}`}
+                  >
+                    <MapPin className="w-4 h-4 text-[#3E6AE1] shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold truncate">{place.name}</div>
+                      {place.address && (
+                        <div className={`text-[10px] truncate ${mutedCls}`}>{place.address}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ok = sendToHub({
+                          type: 'nav:set_destination',
+                          destination: {
+                            name: place.name,
+                            subtitle: place.address ?? '',
+                            lat: place.lat,
+                            lng: place.lng,
+                            requestedBy: deviceName,
+                          },
+                        });
+                        if (ok) {
+                          showNotice(`ส่งจุดหมาย "${place.name}" ไปที่ iPad แล้ว`, 'success');
+                        }
+                      }}
+                      className="h-8 px-3 rounded-lg bg-[#3E6AE1] text-white text-xs font-semibold flex items-center gap-1 shrink-0"
+                    >
+                      <Navigation className="w-3 h-3" />
+                      <span>นำทาง</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteSavedPlaceById(place.id)}
+                      aria-label={`Delete ${place.name}`}
+                      className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${subtleBtnCls} hover:text-red-500`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         )}
 
@@ -950,7 +1226,10 @@ export function MobileCompanionPage({
               </span>
               <button
                 type="button"
-                onClick={() => setSearchSheet(null)}
+                onClick={() => {
+                  setSearchSheet(null);
+                  setSavingPlaceDraft(null);
+                }}
                 aria-label="Close search sheet"
                 className={`h-8 px-3 rounded-lg text-xs font-semibold flex items-center gap-1 ${subtleBtnCls}`}
               >
@@ -976,8 +1255,9 @@ export function MobileCompanionPage({
                     onChange={(e) => {
                       setSongQuery(e.target.value);
                       if (songSearchMsg) setSongSearchMsg(null);
+                      if (pendingPlaylist) setPendingPlaylist(null);
                     }}
-                    placeholder="วางลิงก์ YT Music หรือชื่อเพลง..."
+                    placeholder="วางลิงก์เพลง / Playlist YT Music หรือชื่อเพลง..."
                     className={`w-full h-11 pl-9 pr-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
                   />
                 </div>
@@ -1030,10 +1310,80 @@ export function MobileCompanionPage({
               </div>
             )}
 
+            {searchSheet === 'music' && pendingPlaylist && (
+              <button
+                type="button"
+                onClick={() =>
+                  sendPlaylistToHub(
+                    pendingPlaylist.playlistId,
+                    pendingPlaylist.tracks,
+                    pendingPlaylist.startVideoId
+                  )
+                }
+                className="w-full h-11 px-4 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold flex items-center justify-center gap-2 shrink-0"
+              >
+                <ListMusic className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {pendingPlaylist.tracks.length > 0
+                    ? `เพิ่มทั้งหมด (${pendingPlaylist.tracks.length} เพลง) ลงคิว`
+                    : 'ส่งทั้ง Playlist ให้ iPad โหลดคิวเพลง'}
+                </span>
+              </button>
+            )}
+
             {searchSheet === 'music' && songSearchMsg && !songSearching && (
               <div className={`p-4 rounded-xl border text-center text-xs ${cardCls} ${mutedCls}`}>
                 {songSearchMsg}
               </div>
+            )}
+
+            {searchSheet === 'nav' && savingPlaceDraft && (
+              <form
+                onSubmit={confirmSavePlace}
+                className={`p-3 rounded-2xl border flex flex-col gap-2 shrink-0 ${cardCls}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#3E6AE1] flex items-center gap-1.5">
+                    <BookmarkPlus className="w-4 h-4" />
+                    <span>ตั้งชื่อสถานที่ที่บันทึก</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSavingPlaceDraft(null)}
+                    aria-label="Cancel saving place"
+                    className={`p-1 rounded-lg ${mutedCls}`}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={40}
+                  value={savingPlaceDraft.name}
+                  onChange={(e) =>
+                    setSavingPlaceDraft((d) => (d ? { ...d, name: e.target.value } : null))
+                  }
+                  placeholder="ตั้งชื่อสถานที่ (เช่น บ้านแฟน, คาเฟ่)"
+                  className={`h-10 px-3 rounded-xl border text-base font-medium outline-none focus:border-[#3E6AE1] ${inputCls}`}
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSavingPlaceDraft(null)}
+                    className={`h-9 px-3 rounded-xl text-xs font-semibold ${subtleBtnCls}`}
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    className="h-9 px-4 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold flex items-center gap-1"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>บันทึก</span>
+                  </button>
+                </div>
+              </form>
             )}
 
             {searchSheet === 'nav' && placeSearchMsg && !placeSearching && (
@@ -1105,32 +1455,43 @@ export function MobileCompanionPage({
                       <div className="text-xs font-semibold truncate">{p.name}</div>
                       {p.subtitle && <div className={`text-[10px] truncate ${mutedCls}`}>{p.subtitle}</div>}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const ok = sendToHub({
-                          type: 'nav:set_destination',
-                          destination: {
-                            name: p.name,
-                            subtitle: p.subtitle,
-                            lat: p.lat,
-                            lng: p.lng,
-                            requestedBy: deviceName,
-                          },
-                        });
-                        if (ok) {
-                          setSentNavId(p.id);
-                          showNotice(`ส่งจุดหมาย "${p.name}" ไปที่ iPad แล้ว`, 'success');
-                          setSearchSheet(null);
-                        }
-                      }}
-                      className={`h-9 px-3.5 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
-                        sent ? 'bg-emerald-600 text-white' : 'bg-[#3E6AE1] text-white'
-                      }`}
-                    >
-                      <Navigation className="w-3.5 h-3.5" />
-                      <span>{sent ? 'ส่งแล้ว' : 'นำทาง'}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSavingPlaceDraft({ place: p, name: p.name })}
+                        title="บันทึกสถานที่นี้"
+                        aria-label={`Save ${p.name}`}
+                        className={`h-9 w-9 rounded-lg flex items-center justify-center shrink-0 ${subtleBtnCls}`}
+                      >
+                        <BookmarkPlus className="w-4 h-4 text-[#3E6AE1]" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ok = sendToHub({
+                            type: 'nav:set_destination',
+                            destination: {
+                              name: p.name,
+                              subtitle: p.subtitle,
+                              lat: p.lat,
+                              lng: p.lng,
+                              requestedBy: deviceName,
+                            },
+                          });
+                          if (ok) {
+                            setSentNavId(p.id);
+                            showNotice(`ส่งจุดหมาย "${p.name}" ไปที่ iPad แล้ว`, 'success');
+                            setSearchSheet(null);
+                          }
+                        }}
+                        className={`h-9 px-3.5 rounded-lg text-xs font-semibold shrink-0 flex items-center gap-1 ${
+                          sent ? 'bg-emerald-600 text-white' : 'bg-[#3E6AE1] text-white'
+                        }`}
+                      >
+                        <Navigation className="w-3.5 h-3.5" />
+                        <span>{sent ? 'ส่งแล้ว' : 'นำทาง'}</span>
+                      </button>
+                    </div>
                   </div>
                 );
               })}

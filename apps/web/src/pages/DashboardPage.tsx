@@ -39,10 +39,14 @@ import {
   savePersistedRoute,
   savePersistedTrip,
   saveSettings,
+  removeSavedPlace,
+  renameSavedPlace,
+  upsertSavedPlace,
   type ParkingSpot,
   type SavedPlace,
   type UserSettings,
 } from '../services/storage';
+import { resolvePlaylistTracks } from '../services/youtube';
 import { playOverspeedChime, speakNavigation, unlockSpeechAndAudio } from '../services/voice';
 import { wakeLockController } from '../services/wakeLock';
 import { fetchWeather, type WeatherInfo } from '../services/weather';
@@ -189,6 +193,8 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
   }, []);
 
   const startRouteRef = useRef<(dest: PlaceSuggestion) => Promise<void>>(async () => {});
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   // Start iPad PeerJS Hub (cleanly resets room state when roomId changes)
   useEffect(() => {
@@ -236,8 +242,37 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
           }
           return;
         }
+        if (msg.type === 'music:add_playlist') {
+          const curSettings = settingsRef.current;
+          const tr = TRANSLATIONS[curSettings.lang];
+          notify(tr.playlistResolving, 'info');
+          void resolvePlaylistTracks(msg.playlistId, curSettings.ytApiKey, msg.startVideoId).then(
+            (res) => {
+              if (res.tracks.length > 0) {
+                setMusicState((prev) =>
+                  applyMusicAction(prev, {
+                    type: 'music:add_batch',
+                    tracks: res.tracks.map((track) => ({
+                      videoId: track.videoId,
+                      title: track.title,
+                      artist: track.artist,
+                      thumbnail: track.thumbnail,
+                      durationSec: track.durationSec,
+                      addedBy: msg.addedBy || 'Phone',
+                    })),
+                  })
+                );
+                notify(`${tr.playlistAdded} (+${res.tracks.length})`, 'success');
+              } else {
+                notify(tr.playlistEmpty, 'error');
+              }
+            }
+          );
+          return;
+        }
         if (
           msg.type === 'music:add' ||
+          msg.type === 'music:add_batch' ||
           msg.type === 'music:remove' ||
           msg.type === 'music:vote' ||
           msg.type === 'music:play_now' ||
@@ -736,18 +771,33 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
     }
   };
 
-  const handleSaveFavorite = (place: PlaceSuggestion, kind: 'home' | 'work') => {
-    const next = [
-      ...favorites.filter((f) => f.kind !== kind),
-      {
-        id: `${kind}-${Date.now()}`,
-        name: place.name,
-        lat: place.lat,
-        lng: place.lng,
-        address: place.subtitle,
-        kind,
-      },
-    ];
+  const handleSaveFavorite = (
+    place: PlaceSuggestion,
+    kind: 'home' | 'work' | 'favorite',
+    customName?: string
+  ) => {
+    const next = upsertSavedPlace(favorites, {
+      id: kind === 'favorite' ? undefined : `${kind}-${Date.now()}`,
+      name: customName?.trim() || place.name,
+      lat: place.lat,
+      lng: place.lng,
+      address: place.subtitle,
+      kind,
+    });
+    setFavorites(next);
+    saveFavorites(next);
+    notify(TRANSLATIONS[settings.lang].favoriteSaved, 'success');
+  };
+
+  const handleRemoveFavorite = (id: string) => {
+    const next = removeSavedPlace(favorites, id);
+    setFavorites(next);
+    saveFavorites(next);
+    notify(TRANSLATIONS[settings.lang].favoriteDeleted, 'info');
+  };
+
+  const handleRenameFavorite = (id: string, nextName: string) => {
+    const next = renameSavedPlace(favorites, id, nextName);
     setFavorites(next);
     saveFavorites(next);
     notify(TRANSLATIONS[settings.lang].favoriteSaved, 'success');
@@ -872,6 +922,8 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
             }}
             favorites={favorites}
             onSaveFavorite={handleSaveFavorite}
+            onRemoveFavorite={handleRemoveFavorite}
+            onRenameFavorite={handleRenameFavorite}
             parkingSpot={parkingSpot}
             onSaveParking={handleSaveParking}
             onClearParking={() => {
@@ -915,6 +967,7 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
             onSelectGpsDevice={(id) => setActiveGpsDeviceId(id)}
             onKickDevice={(id) => hubRef.current?.kickDevice(id)}
             onAddTrack={(track) => dispatchMusic({ type: 'music:add', track })}
+            onAddTracksBatch={(tracks) => dispatchMusic({ type: 'music:add_batch', tracks })}
             onRemoveTrack={(trackId) => dispatchMusic({ type: 'music:remove', trackId })}
             onVoteTrack={(trackId) => dispatchMusic({ type: 'music:vote', trackId, clientId })}
             onPlayNow={(trackId) => dispatchMusic({ type: 'music:play_now', trackId })}

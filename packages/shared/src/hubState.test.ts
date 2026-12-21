@@ -129,4 +129,24 @@ describe('hubState collaborative music reducer', () => {
     expect(state.playback.currentTrack?.votedBy).not.toBe(votedBeforePromote);
     expect(state.playback.currentTrack?.votedBy).toEqual(['u1']);
   });
+
+  it('appends batch playlist tracks in order, auto-playing first and deduplicating', () => {
+    let state = createInitialMusicState(100);
+    state = applyMusicAction(
+      state,
+      {
+        type: 'music:add_batch',
+        tracks: [
+          { videoId: 'p1111111111', title: 'Track 1', artist: 'A', thumbnail: '', addedBy: 'iPad' },
+          { videoId: 'p2222222222', title: 'Track 2', artist: 'A', thumbnail: '', addedBy: 'iPad' },
+          { videoId: 'p1111111111', title: 'Dup', artist: 'A', thumbnail: '', addedBy: 'iPad' },
+          { videoId: 'p3333333333', title: 'Track 3', artist: 'A', thumbnail: '', addedBy: 'iPad' },
+        ],
+      },
+      1000
+    );
+    expect(state.playback.currentTrack?.videoId).toBe('p1111111111');
+    expect(state.playback.isPlaying).toBe(true);
+    expect(state.queue.map((t) => t.videoId)).toEqual(['p2222222222', 'p3333333333']);
+  });
 });

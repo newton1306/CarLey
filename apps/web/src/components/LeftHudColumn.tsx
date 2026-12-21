@@ -5,8 +5,10 @@ import {
   ArrowUp,
   ArrowUpLeft,
   ArrowUpRight,
+  BookmarkPlus,
   Briefcase,
   Car,
+  Check,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -17,6 +19,7 @@ import {
   Mic,
   Navigation,
   ParkingCircle,
+  Pencil,
   RotateCcw,
   Search,
   Utensils,
@@ -72,7 +75,9 @@ interface LeftHudColumnProps {
   onSearchPoi: (cat: PoiCategory) => void;
   onClearPois: () => void;
   favorites: SavedPlace[];
-  onSaveFavorite: (place: PlaceSuggestion, kind: 'home' | 'work') => void;
+  onSaveFavorite: (place: PlaceSuggestion, kind: 'home' | 'work' | 'favorite', customName?: string) => void;
+  onRemoveFavorite: (id: string) => void;
+  onRenameFavorite: (id: string, nextName: string) => void;
   parkingSpot: ParkingSpot | null;
   onSaveParking: () => void;
   onClearParking: () => void;
@@ -129,6 +134,8 @@ export function LeftHudColumn({
   onClearPois,
   favorites,
   onSaveFavorite,
+  onRemoveFavorite,
+  onRenameFavorite,
   parkingSpot,
   onSaveParking,
   onClearParking,
@@ -139,6 +146,11 @@ export function LeftHudColumn({
   const [results, setResults] = useState<PlaceSuggestion[]>([]);
   const [searchStatusMsg, setSearchStatusMsg] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
+  const [savingPlaceDraft, setSavingPlaceDraft] = useState<{
+    place: PlaceSuggestion;
+    name: string;
+  } | null>(null);
+  const [renamingFav, setRenamingFav] = useState<{ id: string; name: string } | null>(null);
   const [, setTick] = useState(0);
 
   const searchAbortRef = useRef<AbortController | null>(null);
@@ -256,6 +268,20 @@ export function LeftHudColumn({
 
   const homeFav = favorites.find((f) => f.kind === 'home');
   const workFav = favorites.find((f) => f.kind === 'work');
+  const customFavs = favorites.filter((f) => f.kind === 'favorite');
+
+  const openSaveDraft = (place: PlaceSuggestion, suggestedName?: string) => {
+    setRenamingFav(null);
+    setSavingPlaceDraft({ place, name: suggestedName ?? place.name });
+  };
+
+  const confirmSaveDraft = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!savingPlaceDraft) return;
+    const finalName = savingPlaceDraft.name.trim() || savingPlaceDraft.place.name;
+    onSaveFavorite(savingPlaceDraft.place, 'favorite', finalName);
+    setSavingPlaceDraft(null);
+  };
 
   if (!open) {
     return (
@@ -390,14 +416,33 @@ export function LeftHudColumn({
       {/* 2. Turn-by-Turn Navigation Block (renders whenever route exists, even if steps empty) */}
       {route && (
         <div className={`p-3.5 border-b shrink-0 ${dividerCls}`}>
-          <div className={`flex items-center gap-1.5 text-[11px] font-semibold mb-2 ${mutedCls}`}>
-            <MapPin className="w-3.5 h-3.5 text-[#3E6AE1] shrink-0" />
-            <span className="truncate">
-              {lang === 'th' ? 'กำลังไปที่:' : 'To:'}{' '}
-              <strong className={isDark ? 'text-[#F4F5F7]' : 'text-[#171A20]'}>
-                {route.destination.name}
-              </strong>
-            </span>
+          <div className={`flex items-center justify-between gap-1.5 text-[11px] font-semibold mb-2 ${mutedCls}`}>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <MapPin className="w-3.5 h-3.5 text-[#3E6AE1] shrink-0" />
+              <span className="truncate">
+                {lang === 'th' ? 'กำลังไปที่:' : 'To:'}{' '}
+                <strong className={isDark ? 'text-[#F4F5F7]' : 'text-[#171A20]'}>
+                  {route.destination.name}
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                openSaveDraft({
+                  id: `route-${Date.now()}`,
+                  name: route.destination.name,
+                  subtitle: route.destination.subtitle,
+                  lat: route.destination.lat,
+                  lng: route.destination.lng,
+                })
+              }
+              title={t.savePlace}
+              aria-label={t.savePlace}
+              className={`p-1 rounded-lg shrink-0 ${mutedCls} hover:text-[#3E6AE1]`}
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+            </button>
           </div>
           <div className="flex items-start gap-3">
             <div className={`p-2 rounded-xl shrink-0 ${subtleBtnCls}`}>
@@ -523,6 +568,65 @@ export function LeftHudColumn({
           </div>
         )}
 
+        {/* Inline Custom Name Place Save Form */}
+        {savingPlaceDraft && (
+          <form
+            onSubmit={confirmSaveDraft}
+            className={`p-2.5 rounded-xl border flex flex-col gap-2 ${
+              isDark
+                ? 'bg-[#3E6AE1]/10 border-[#3E6AE1]/40'
+                : 'bg-[#3E6AE1]/5 border-[#3E6AE1]/30'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-[#3E6AE1] flex items-center gap-1">
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                <span>{t.savePlace}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSavingPlaceDraft(null)}
+                aria-label={t.cancelBtn}
+                className={`p-0.5 rounded ${mutedCls}`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              autoFocus
+              maxLength={40}
+              value={savingPlaceDraft.name}
+              onChange={(e) =>
+                setSavingPlaceDraft((d) => (d ? { ...d, name: e.target.value } : null))
+              }
+              placeholder={t.placeNamePrompt}
+              aria-label={t.placeNamePrompt}
+              className={`h-8 px-2.5 rounded-lg text-base sm:text-xs font-medium outline-none border ${
+                isDark
+                  ? 'bg-black/40 border-white/15 text-white placeholder:text-[#8E939E] focus:border-[#3E6AE1]'
+                  : 'bg-white border-black/15 text-[#171A20] placeholder:text-[#5C5E62] focus:border-[#3E6AE1]'
+              }`}
+            />
+            <div className="flex items-center gap-1.5 justify-end">
+              <button
+                type="button"
+                onClick={() => setSavingPlaceDraft(null)}
+                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold ${subtleBtnCls}`}
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                type="submit"
+                className="h-7 px-3 rounded-lg bg-[#3E6AE1] hover:bg-[#3457B2] text-white text-[11px] font-semibold flex items-center gap-1"
+              >
+                <Check className="w-3 h-3" />
+                <span>{t.saveBtn}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
         {results.length > 0 && (
           <div className="flex flex-col gap-1">
             {results.map((r) => (
@@ -543,6 +647,15 @@ export function LeftHudColumn({
                   {r.subtitle && <div className={`text-[10px] truncate ${mutedCls}`}>{r.subtitle}</div>}
                 </button>
                 <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openSaveDraft(r)}
+                    title={t.savePlace}
+                    aria-label={t.savePlace}
+                    className={`p-1.5 rounded-lg ${mutedCls} hover:text-emerald-500`}
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => onSaveFavorite(r, 'home')}
@@ -606,33 +719,54 @@ export function LeftHudColumn({
         {pois.length > 0 && (
           <div className="flex flex-col gap-1">
             {pois.slice(0, 5).map((p) => (
-              <button
+              <div
                 key={p.id}
-                type="button"
-                onClick={() =>
-                  onStartRoute({
-                    id: p.id,
-                    name: p.name,
-                    subtitle: formatDistance(p.distanceMeters, lang),
-                    lat: p.lat,
-                    lng: p.lng,
-                  })
-                }
-                className={`flex items-center justify-between px-2.5 py-2 rounded-xl text-left transition ${subtleBtnCls}`}
+                className={`flex items-center gap-1 rounded-xl transition ${subtleBtnCls}`}
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <MapPin className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span className="text-xs font-medium truncate">{p.name}</span>
-                </div>
-                <span className={`text-[11px] font-semibold shrink-0 ml-2 ${mutedCls}`}>
-                  {formatDistance(p.distanceMeters, lang)}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartRoute({
+                      id: p.id,
+                      name: p.name,
+                      subtitle: formatDistance(p.distanceMeters, lang),
+                      lat: p.lat,
+                      lng: p.lng,
+                    })
+                  }
+                  className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span className="text-xs font-medium truncate">{p.name}</span>
+                  </div>
+                  <span className={`text-[11px] font-semibold shrink-0 ml-2 ${mutedCls}`}>
+                    {formatDistance(p.distanceMeters, lang)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openSaveDraft({
+                      id: p.id,
+                      name: p.name,
+                      subtitle: formatDistance(p.distanceMeters, lang),
+                      lat: p.lat,
+                      lng: p.lng,
+                    })
+                  }
+                  title={t.savePlace}
+                  aria-label={t.savePlace}
+                  className={`p-2 rounded-xl shrink-0 ${mutedCls} hover:text-emerald-500`}
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                </button>
+              </div>
             ))}
           </div>
         )}
 
-        {/* Saved Favorites */}
+        {/* Saved Favorites + Custom Named Places */}
         {(homeFav || workFav) && (
           <div className="flex items-center gap-1.5">
             {homeFav && (
@@ -673,6 +807,127 @@ export function LeftHudColumn({
             )}
           </div>
         )}
+
+        <div className="flex flex-col gap-1.5 pt-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className={`text-[11px] font-semibold ${mutedCls}`}>
+              {t.savedPlaces} ({customFavs.length})
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                openSaveDraft(
+                  {
+                    id: `here-${Date.now()}`,
+                    name: lang === 'th' ? 'จุดปัจจุบัน' : 'Current Location',
+                    subtitle: `${currentPos.lat.toFixed(5)}, ${currentPos.lng.toFixed(5)}`,
+                    lat: currentPos.lat,
+                    lng: currentPos.lng,
+                  },
+                  ''
+                )
+              }
+              className="text-[11px] font-semibold text-[#3E6AE1] hover:underline flex items-center gap-1 shrink-0"
+            >
+              <BookmarkPlus className="w-3 h-3" />
+              <span>{t.saveCurrentPlace}</span>
+            </button>
+          </div>
+
+          {customFavs.map((fav) =>
+            renamingFav?.id === fav.id ? (
+              <form
+                key={fav.id}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const nextName = renamingFav.name.trim();
+                  if (nextName) {
+                    onRenameFavorite(fav.id, nextName);
+                  }
+                  setRenamingFav(null);
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={40}
+                  value={renamingFav.name}
+                  onChange={(e) =>
+                    setRenamingFav((r) => (r ? { ...r, name: e.target.value } : null))
+                  }
+                  className={`flex-1 min-w-0 h-8 px-2 rounded-lg text-base sm:text-xs outline-none border ${
+                    isDark
+                      ? 'bg-black/40 border-white/15 text-white'
+                      : 'bg-white border-black/15 text-[#171A20]'
+                  }`}
+                />
+                <button
+                  type="submit"
+                  aria-label={t.saveBtn}
+                  className="h-8 w-8 rounded-lg bg-[#3E6AE1] text-white flex items-center justify-center shrink-0"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRenamingFav(null)}
+                  aria-label={t.cancelBtn}
+                  className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${subtleBtnCls}`}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            ) : (
+              <div
+                key={fav.id}
+                className={`flex items-center gap-1 rounded-xl px-2 py-1.5 transition ${subtleBtnCls}`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartRoute({
+                      id: fav.id,
+                      name: fav.name,
+                      subtitle: fav.address ?? '',
+                      lat: fav.lat,
+                      lng: fav.lng,
+                    })
+                  }
+                  className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                >
+                  <MapPin className="w-3.5 h-3.5 text-[#3E6AE1] shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold truncate">{fav.name}</div>
+                    {fav.address && (
+                      <div className={`text-[10px] truncate ${mutedCls}`}>{fav.address}</div>
+                    )}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSavingPlaceDraft(null);
+                    setRenamingFav({ id: fav.id, name: fav.name });
+                  }}
+                  title={t.savePlace}
+                  aria-label={`Rename ${fav.name}`}
+                  className={`p-1 rounded-lg ${mutedCls} hover:text-[#3E6AE1] shrink-0`}
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemoveFavorite(fav.id)}
+                  aria-label={`Delete ${fav.name}`}
+                  className={`p-1 rounded-lg ${mutedCls} hover:text-red-500 shrink-0`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )
+          )}
+        </div>
       </div>
 
       {/* 4. Bottom Parking Bar */}

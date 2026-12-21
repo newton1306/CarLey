@@ -110,3 +110,31 @@ export function extractYouTubeVideoId(input: string): string | null {
   }
   return null;
 }
+
+/**
+ * Extracts YouTube / YouTube Music playlist ID from playlist/watch/youtu.be URLs or bare playlist IDs.
+ */
+export function extractYouTubePlaylistId(input: string): string | null {
+  const trimmed = input.trim();
+  if (/^(PL|OLAK5uy_|UU|FL|LL|RDCLAK5uy_)[a-zA-Z0-9_-]{8,64}$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const host = url.hostname.replace(/^www\./, '').toLowerCase();
+    if (
+      host === 'youtube.com' ||
+      host === 'music.youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'youtu.be'
+    ) {
+      const list = url.searchParams.get('list');
+      if (list && /^[a-zA-Z0-9_-]{10,64}$/.test(list)) {
+        return list;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
