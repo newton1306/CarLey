@@ -1,0 +1,175 @@
+import type { PlaybackState, QueueTrack } from './protocol.js';
+
+export interface MusicState {
+  queue: QueueTrack[];
+  playback: PlaybackState;
+  history: QueueTrack[];
+}
+
+export type MusicAction =
+  | { type: 'music:add'; track: Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'> }
+  | { type: 'music:remove'; trackId: string }
+  | { type: 'music:vote'; trackId: string; clientId: string }
+  | { type: 'music:play_now'; trackId: string }
+  | { type: 'music:control'; action: 'play' | 'pause' | 'next' | 'prev' | 'sync_state'; isPlaying?: boolean };
+
+export function createInitialMusicState(now = Date.now()): MusicState {
+  return {
+    queue: [],
+    playback: {
+      currentTrack: null,
+      isPlaying: false,
+      updatedAt: now,
+    },
+    history: [],
+  };
+}
+
+export function sortQueue(queue: QueueTrack[]): QueueTrack[] {
+  return [...queue].sort((a, b) => {
+    if (b.votes !== a.votes) return b.votes - a.votes;
+    return a.addedAt - b.addedAt;
+  });
+}
+
+export function applyMusicAction(
+  state: MusicState,
+  action: MusicAction,
+  now = Date.now()
+): MusicState {
+  switch (action.type) {
+    case 'music:add': {
+      const alreadyQueued = state.queue.some((t) => t.videoId === action.track.videoId);
+      const isCurrent = state.playback.currentTrack?.videoId === action.track.videoId;
+      if (alreadyQueued || isCurrent) return state;
+
+      const newTrack: QueueTrack = {
+        ...action.track,
+        id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+        votes: 1,
+        votedBy: [],
+        addedAt: now,
+      };
+
+      if (!state.playback.currentTrack) {
+        return {
+          ...state,
+          playback: { currentTrack: newTrack, isPlaying: true, updatedAt: now },
+        };
+      }
+
+      return {
+        ...state,
+        queue: sortQueue([...state.queue, newTrack]),
+      };
+    }
+
+    case 'music:remove': {
+      return {
+        ...state,
+        queue: state.queue.filter((t) => t.id !== action.trackId),
+      };
+    }
+
+    case 'music:vote': {
+      const nextQueue = state.queue.map((t) => {
+        if (t.id !== action.trackId) return t;
+        const hasVoted = t.votedBy.includes(action.clientId);
+        const votedBy = hasVoted
+          ? t.votedBy.filter((id) => id !== action.clientId)
+          : [...t.votedBy, action.clientId];
+        const votes = Math.max(0, t.votes + (hasVoted ? -1 : 1));
+        return { ...t, votes, votedBy };
+      });
+      return {
+        ...state,
+        queue: sortQueue(nextQueue),
+      };
+    }
+
+    case 'music:play_now': {
+      const target = state.queue.find((t) => t.id === action.trackId);
+      if (!target) return state;
+      const nextQueue = state.queue.filter((t) => t.id !== action.trackId);
+      const nextHistory = state.playback.currentTrack
+        ? [...state.history.slice(-19), state.playback.currentTrack]
+        : state.history;
+
+      return {
+        ...state,
+        queue: nextQueue,
+        history: nextHistory,
+        playback: {
+          currentTrack: target,
+          isPlaying: true,
+          updatedAt: now,
+        },
+      };
+    }
+
+    case 'music:control': {
+      if (action.action === 'play') {
+        if (!state.playback.currentTrack && state.queue.length > 0) {
+          const [first, ...rest] = state.queue;
+          return {
+            ...state,
+            queue: rest,
+            playback: { currentTrack: first, isPlaying: true, updatedAt: now },
+          };
+        }
+        return {
+          ...state,
+          playback: { ...state.playback, isPlaying: true, updatedAt: now },
+        };
+      }
+      if (action.action === 'pause') {
+        return {
+          ...state,
+          playback: { ...state.playback, isPlaying: false, updatedAt: now },
+        };
+      }
+      if (action.action === 'sync_state' && typeof action.isPlaying === 'boolean') {
+        if (state.playback.isPlaying === action.isPlaying) return state;
+        return {
+          ...state,
+          playback: { ...state.playback, isPlaying: action.isPlaying, updatedAt: now },
+        };
+      }
+      if (action.action === 'next') {
+        const nextHistory = state.playback.currentTrack
+          ? [...state.history.slice(-19), state.playback.currentTrack]
+          : state.history;
+        const [nextTrack, ...rest] = state.queue;
+        return {
+          ...state,
+          queue: rest,
+          history: nextHistory,
+          playback: {
+            currentTrack: nextTrack ?? null,
+            isPlaying: Boolean(nextTrack),
+            updatedAt: now,
+          },
+        };
+      }
+      if (action.action === 'prev') {
+        const prevTrack = state.history[state.history.length - 1];
+        if (!prevTrack) return state;
+        const nextHistory = state.history.slice(0, -1);
+        const nextQueue = state.playback.currentTrack
+          ? [state.playback.currentTrack, ...state.queue]
+          : state.queue;
+        return {
+          ...state,
+          queue: nextQueue,
+          history: nextHistory,
+          playback: {
+            currentTrack: prevTrack,
+            isPlaying: true,
+            updatedAt: now,
+          },
+        };
+      }
+      return state;
+    }
+  }
+}

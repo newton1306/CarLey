@@ -12,13 +12,14 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
       manifest: {
-        name: 'CarDash iPad HUD',
+        name: 'CarDash — Tesla HUD & Companion',
         short_name: 'CarDash',
-        description: 'Free & sustainable car dashboard with OSM navigation, speedometer, and collaborative YouTube music pool.',
-        theme_color: '#090d16',
-        background_color: '#090d16',
+        description:
+          'Tesla-inspired iPad Car Dashboard & Multi-Phone Companion PWA hosted 100% on GitHub Pages.',
+        theme_color: '#14161A',
+        background_color: '#14161A',
         display: 'standalone',
-        orientation: 'landscape',
+        orientation: 'any',
         start_url: './',
         icons: [
           {
@@ -32,20 +33,13 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        cleanupOutdatedCaches: true,
+        skipWaiting: true,
+        clientsClaim: true,
       },
     }),
   ],
   server: {
     port: 5173,
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:8787',
-        changeOrigin: true,
-      },
-      '/ws': {
-        target: 'ws://127.0.0.1:8787',
-        ws: true,
-      },
-    },
   },
 });

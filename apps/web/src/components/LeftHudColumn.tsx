@@ -1,14 +1,17 @@
 import { useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpLeft,
+  ArrowUpRight,
+  Briefcase,
   Car,
   ChevronLeft,
   ChevronRight,
-  Crosshair,
   ExternalLink,
   Fuel,
-  Heart,
   Home,
-  Briefcase,
   Hospital,
   MapPin,
   Mic,
@@ -20,6 +23,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import type { LatLng } from '@car-dash/shared';
 import type { Language } from '../i18n';
 import { TRANSLATIONS } from '../i18n';
 import {
@@ -30,10 +34,10 @@ import {
   searchPlaces,
   type ActiveRoute,
   type PlaceSuggestion,
+  type RouteStep,
 } from '../services/navigation';
 import type { PoiCategory, PoiResult } from '../services/poi';
 import type { ParkingSpot, SavedPlace } from '../services/storage';
-import type { LatLng } from '@car-dash/shared';
 
 export interface TripStats {
   distanceMeters: number;
@@ -53,11 +57,11 @@ interface LeftHudColumnProps {
   onChangeSpeedLimit: (next: number) => void;
   trip: TripStats;
   onResetTrip: () => void;
-  followCar: boolean;
-  onRecenter: () => void;
   route: ActiveRoute | null;
+  currentStepIndex: number;
   remainingMeters: number;
   remainingSeconds: number;
+  rerouting: boolean;
   onStartRoute: (dest: PlaceSuggestion) => void;
   onCancelRoute: () => void;
   pois: PoiResult[];
@@ -71,6 +75,30 @@ interface LeftHudColumnProps {
   onClearParking: () => void;
 }
 
+function ManeuverGlyph({ step }: { step: RouteStep }) {
+  const cls = 'w-7 h-7 text-[#3E6AE1] shrink-0';
+  if (step.maneuverType === 'arrive') return <Navigation className={cls} />;
+  if (step.maneuverType === 'roundabout' || step.maneuverType === 'rotary') {
+    return <RotateCcw className={cls} />;
+  }
+  switch (step.modifier) {
+    case 'left':
+    case 'sharp left':
+      return <ArrowLeft className={cls} />;
+    case 'slight left':
+      return <ArrowUpLeft className={cls} />;
+    case 'right':
+    case 'sharp right':
+      return <ArrowRight className={cls} />;
+    case 'slight right':
+      return <ArrowUpRight className={cls} />;
+    case 'uturn':
+      return <RotateCcw className={cls} />;
+    default:
+      return <ArrowUp className={cls} />;
+  }
+}
+
 export function LeftHudColumn({
   open,
   onToggleOpen,
@@ -82,11 +110,11 @@ export function LeftHudColumn({
   onChangeSpeedLimit,
   trip,
   onResetTrip,
-  followCar,
-  onRecenter,
   route,
+  currentStepIndex,
   remainingMeters,
   remainingSeconds,
+  rerouting,
   onStartRoute,
   onCancelRoute,
   pois,
@@ -105,16 +133,29 @@ export function LeftHudColumn({
   const [results, setResults] = useState<PlaceSuggestion[]>([]);
   const [listening, setListening] = useState(false);
 
-  const glassCls = isDark
-    ? 'bg-slate-950/75 text-white border-white/15'
-    : 'bg-white/82 text-slate-900 border-slate-900/12';
-  const subCardCls = isDark ? 'bg-white/8 hover:bg-white/12' : 'bg-slate-900/6 hover:bg-slate-900/10';
+  const surfaceCls = isDark
+    ? 'bg-[#16181D]/92 text-[#F4F5F7] border-white/[0.08]'
+    : 'bg-[#F7F8FA]/94 text-[#171A20] border-black/[0.08]';
+  const dividerCls = isDark ? 'border-white/[0.08]' : 'border-black/[0.08]';
+  const mutedCls = isDark ? 'text-[#8E939E]' : 'text-[#5C5E62]';
+  const subtleBtnCls = isDark
+    ? 'bg-white/[0.06] hover:bg-white/[0.11]'
+    : 'bg-black/[0.05] hover:bg-black/[0.09]';
 
   const isOverspeed = speedKmh > speedLimitKmh && speedLimitKmh > 0;
+  const isDriving = speedKmh >= 3;
   const elapsedSec = Math.max(0, Math.floor((Date.now() - trip.startedAt) / 1000));
   const mins = Math.floor(elapsedSec / 60);
   const hrs = Math.floor(mins / 60);
   const tripTimeStr = `${String(hrs).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+
+  const activeStep = route?.steps[currentStepIndex] ?? route?.steps[0];
+  const etaDate = new Date(Date.now() + remainingSeconds * 1000);
+  const etaStr = etaDate.toLocaleTimeString(lang === 'th' ? 'th-TH' : 'en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 
   const handleSearch = async (text = query) => {
     const trimmed = text.trim();
@@ -162,62 +203,187 @@ export function LeftHudColumn({
 
   if (!open) {
     return (
-      <div className="pointer-events-auto fixed left-3 top-20 z-20 flex flex-col gap-2">
+      <div className="pointer-events-auto self-start flex flex-col gap-2">
         <button
           type="button"
           onClick={onToggleOpen}
-          className={`flex items-center gap-2 px-3.5 py-2.5 rounded-2xl border backdrop-blur-xl shadow-xl font-bold text-sm transition active:scale-95 ${glassCls}`}
+          className={`px-3.5 py-2.5 rounded-xl border backdrop-blur-2xl shadow-sm flex items-center gap-2 text-xs font-semibold transition active:scale-95 ${surfaceCls}`}
         >
-          <ChevronRight className="w-4 h-4 text-sky-400" />
-          <span>{t.showNav}</span>
+          <ChevronRight className="w-4 h-4 text-[#3E6AE1]" />
+          <span>{t.showLeft}</span>
         </button>
-        {/* Compact Mini Speed Pill when collapsed */}
+
         <div
-          className={`px-4 py-2 rounded-2xl border backdrop-blur-xl shadow-xl text-center ${
-            isOverspeed ? 'bg-rose-600/85 border-rose-300 text-white animate-pulse' : glassCls
+          className={`px-4 py-2.5 rounded-xl border backdrop-blur-2xl shadow-sm text-center ${
+            isOverspeed ? 'bg-red-600/90 border-red-400 text-white' : surfaceCls
           }`}
         >
-          <div className="text-3xl font-black tabular-nums leading-none">{Math.round(speedKmh)}</div>
-          <div className="text-[10px] opacity-75 font-bold">km/h</div>
+          <div className="text-3xl font-semibold tabular-nums leading-none">
+            {Math.round(speedKmh)}
+          </div>
+          <div className={`text-[10px] font-medium mt-1 ${isOverspeed ? 'text-white/90' : mutedCls}`}>
+            km/h
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <aside className="pointer-events-none fixed left-3 top-18 bottom-3 z-20 w-[305px] max-w-[33vw] flex flex-col justify-between gap-2.5">
-      {/* Top Left Card: Search, POIs, Favorites & Route Actions */}
-      <div
-        className={`pointer-events-auto flex flex-col gap-2.5 p-3 rounded-3xl border backdrop-blur-xl shadow-2xl max-h-[55vh] overflow-y-auto hud-scroll ${glassCls}`}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-sky-400">
-            <Navigation className="w-3.5 h-3.5" />
-            <span>{lang === 'th' ? 'ระบบนำทาง & สถานที่' : 'Navigation & Places'}</span>
-          </div>
-          <div className="flex items-center gap-1">
-            {!followCar && (
-              <button
-                type="button"
-                onClick={onRecenter}
-                className="flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500 text-white text-[11px] font-bold shadow"
+    <aside
+      className={`pointer-events-auto h-full max-h-full w-[316px] max-w-[33vw] shrink-0 rounded-2xl border backdrop-blur-2xl shadow-xl flex flex-col overflow-hidden ${surfaceCls}`}
+    >
+      {/* 1. Tesla Speedometer & Gear Header */}
+      <div className={`p-4 border-b shrink-0 ${dividerCls}`}>
+        <div className="flex items-start justify-between">
+          <div>
+            <div className="flex items-center gap-2 mb-1">
+              <span
+                className={`text-[11px] font-bold tracking-widest px-1.5 py-0.5 rounded ${
+                  isDriving ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
+                }`}
               >
-                <Crosshair className="w-3 h-3" />
-                <span>{t.recenter}</span>
-              </button>
-            )}
+                {isDriving ? 'D' : 'P'}
+              </span>
+              {isOverspeed && (
+                <span className="text-[11px] font-bold text-red-500">{t.overspeedWarning}</span>
+              )}
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span
+                className={`text-6xl font-medium tabular-nums tracking-tight leading-none ${
+                  isOverspeed ? 'text-red-500' : ''
+                }`}
+              >
+                {Math.round(speedKmh)}
+              </span>
+              <span className={`text-xs font-semibold ${mutedCls}`}>km/h</span>
+            </div>
+          </div>
+
+          {/* Right side: Speed limit sign & collapse */}
+          <div className="flex flex-col items-end gap-2">
             <button
               type="button"
               onClick={onToggleOpen}
-              title={t.hideCard}
-              className={`p-1.5 rounded-xl transition ${subCardCls}`}
+              title={t.hidePanel}
+              className={`p-1.5 rounded-lg transition ${subtleBtnCls}`}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onChangeSpeedLimit(Math.max(30, speedLimitKmh - 10))}
+                className={`w-6 h-6 rounded-md text-xs font-bold ${subtleBtnCls}`}
+              >
+                -
+              </button>
+              <div
+                title={t.speedLimit}
+                className="w-9 h-9 rounded-full border-[3px] border-red-600 bg-white text-[#171A20] font-bold text-xs tabular-nums flex items-center justify-center"
+              >
+                {speedLimitKmh}
+              </div>
+              <button
+                type="button"
+                onClick={() => onChangeSpeedLimit(Math.min(180, speedLimitKmh + 10))}
+                className={`w-6 h-6 rounded-md text-xs font-bold ${subtleBtnCls}`}
+              >
+                +
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Search Input */}
+        {/* Compact Trip Stats */}
+        <div className={`grid grid-cols-3 gap-2 mt-3.5 pt-3 border-t text-xs ${dividerCls}`}>
+          <div>
+            <div className={`text-[10px] ${mutedCls}`}>{t.tripDistance}</div>
+            <div className="font-semibold tabular-nums">
+              {(trip.distanceMeters / 1000).toFixed(1)} km
+            </div>
+          </div>
+          <div>
+            <div className={`text-[10px] ${mutedCls}`}>{t.tripTime}</div>
+            <div className="font-semibold tabular-nums">{tripTimeStr}</div>
+          </div>
+          <div className="flex items-center justify-between">
+            <div>
+              <div className={`text-[10px] ${mutedCls}`}>{t.tripMax}</div>
+              <div className="font-semibold tabular-nums">{Math.round(trip.maxSpeedKmh)}</div>
+            </div>
+            <button
+              type="button"
+              onClick={onResetTrip}
+              title={t.resetTrip}
+              className={`p-1 rounded-md ${subtleBtnCls}`}
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Turn-by-Turn Navigation Block (when active) */}
+      {route && activeStep && (
+        <div className={`p-3.5 border-b shrink-0 ${dividerCls}`}>
+          <div className="flex items-start gap-3">
+            <div className={`p-2 rounded-xl shrink-0 ${subtleBtnCls}`}>
+              <ManeuverGlyph step={activeStep} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-lg font-bold tabular-nums leading-tight">
+                {rerouting ? t.rerouting : formatDistance(activeStep.distanceMeters, lang)}
+              </div>
+              <p className="text-xs font-semibold leading-snug mt-0.5 line-clamp-2">
+                {lang === 'th' ? activeStep.instructionTh : activeStep.instructionEn}
+              </p>
+              <div className={`text-[11px] mt-1.5 flex items-center gap-2 ${mutedCls}`}>
+                <span>{formatDistance(remainingMeters, lang)}</span>
+                <span>·</span>
+                <span>{formatDuration(remainingSeconds, lang)}</span>
+                <span>·</span>
+                <span>
+                  {t.eta} {etaStr}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 mt-3">
+            <button
+              type="button"
+              onClick={onCancelRoute}
+              className="flex-1 h-8 rounded-lg bg-red-600/15 hover:bg-red-600/25 text-red-500 text-xs font-semibold transition"
+            >
+              {t.cancelNav}
+            </button>
+            <a
+              href={getGoogleMapsUrl(route.destination)}
+              target="_blank"
+              rel="noreferrer"
+              className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${subtleBtnCls}`}
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>{t.openGoogleMaps}</span>
+            </a>
+            <a
+              href={getAppleMapsUrl(route.destination)}
+              target="_blank"
+              rel="noreferrer"
+              className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 ${subtleBtnCls}`}
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>{t.openAppleMaps}</span>
+            </a>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Scrollable Search, POIs & Favorites */}
+      <div className="flex-1 min-h-0 overflow-y-auto hud-scroll p-3.5 flex flex-col gap-3">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -226,16 +392,16 @@ export function LeftHudColumn({
           className="flex items-center gap-1.5"
         >
           <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
+            <Search className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.searchPlaceholder}
-              className={`w-full pl-9 pr-8 py-2.5 rounded-xl text-xs font-semibold outline-none border ${
+              className={`w-full h-9 pl-8 pr-7 rounded-xl text-xs font-medium outline-none border transition ${
                 isDark
-                  ? 'bg-slate-900/80 border-white/15 text-white placeholder:text-slate-400 focus:border-sky-400'
-                  : 'bg-white border-slate-900/15 text-slate-900 placeholder:text-slate-400 focus:border-sky-500'
+                  ? 'bg-black/35 border-white/10 text-white placeholder:text-[#8E939E] focus:border-[#3E6AE1]'
+                  : 'bg-white border-black/10 text-[#171A20] placeholder:text-[#5C5E62] focus:border-[#3E6AE1]'
               }`}
             />
             {query && (
@@ -245,7 +411,7 @@ export function LeftHudColumn({
                   setQuery('');
                   setResults([]);
                 }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100"
+                className={`absolute right-2 top-1/2 -translate-y-1/2 ${mutedCls}`}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -254,25 +420,22 @@ export function LeftHudColumn({
           <button
             type="button"
             onClick={handleVoiceSearch}
-            title="Voice Search"
-            className={`p-2.5 rounded-xl border transition active:scale-95 ${
-              listening
-                ? 'bg-rose-500 text-white border-rose-300 animate-pulse'
-                : `${subCardCls} border-transparent`
+            className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 transition ${
+              listening ? 'bg-red-600 text-white' : subtleBtnCls
             }`}
           >
             <Mic className="w-4 h-4" />
           </button>
         </form>
 
-        {/* Search Results Dropdown */}
-        {searching && <div className="text-xs opacity-70 px-1">{t.searching}</div>}
+        {searching && <div className={`text-xs ${mutedCls}`}>{t.searching}</div>}
+
         {results.length > 0 && (
-          <div className="flex flex-col gap-1.5 max-h-44 overflow-y-auto hud-scroll">
+          <div className="flex flex-col gap-1">
             {results.map((r) => (
               <div
                 key={r.id}
-                className={`flex items-center justify-between gap-2 p-2 rounded-xl transition ${subCardCls}`}
+                className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl transition ${subtleBtnCls}`}
               >
                 <button
                   type="button"
@@ -282,15 +445,15 @@ export function LeftHudColumn({
                   }}
                   className="text-left flex-1 min-w-0"
                 >
-                  <div className="text-xs font-bold truncate">{r.name}</div>
-                  {r.subtitle && <div className="text-[10px] opacity-65 truncate">{r.subtitle}</div>}
+                  <div className="text-xs font-semibold truncate">{r.name}</div>
+                  {r.subtitle && <div className={`text-[10px] truncate ${mutedCls}`}>{r.subtitle}</div>}
                 </button>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => onSaveFavorite(r, 'home')}
                     title={t.setHome}
-                    className="p-1.5 rounded-lg hover:bg-sky-500/20 text-sky-400"
+                    className={`p-1.5 rounded-lg ${mutedCls} hover:text-[#3E6AE1]`}
                   >
                     <Home className="w-3.5 h-3.5" />
                   </button>
@@ -298,7 +461,7 @@ export function LeftHudColumn({
                     type="button"
                     onClick={() => onSaveFavorite(r, 'work')}
                     title={t.setWork}
-                    className="p-1.5 rounded-lg hover:bg-amber-500/20 text-amber-400"
+                    className={`p-1.5 rounded-lg ${mutedCls} hover:text-amber-500`}
                   >
                     <Briefcase className="w-3.5 h-3.5" />
                   </button>
@@ -324,10 +487,8 @@ export function LeftHudColumn({
                 key={cat}
                 type="button"
                 onClick={() => (active ? onClearPois() : onSearchPoi(cat))}
-                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[10px] font-bold transition active:scale-95 ${
-                  active
-                    ? 'bg-emerald-500 text-white shadow'
-                    : subCardCls
+                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[10px] font-semibold transition ${
+                  active ? 'bg-[#3E6AE1] text-white' : subtleBtnCls
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -339,7 +500,7 @@ export function LeftHudColumn({
 
         {/* Nearby POI List */}
         {pois.length > 0 && (
-          <div className="flex flex-col gap-1 max-h-32 overflow-y-auto hud-scroll">
+          <div className="flex flex-col gap-1">
             {pois.slice(0, 5).map((p) => (
               <button
                 key={p.id}
@@ -353,13 +514,13 @@ export function LeftHudColumn({
                     lng: p.lng,
                   })
                 }
-                className={`flex items-center justify-between px-2.5 py-1.5 rounded-xl text-left transition ${subCardCls}`}
+                className={`flex items-center justify-between px-2.5 py-2 rounded-xl text-left transition ${subtleBtnCls}`}
               >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span className="text-xs font-semibold truncate">{p.name}</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <MapPin className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span className="text-xs font-medium truncate">{p.name}</span>
                 </div>
-                <span className="text-[11px] font-bold text-emerald-400 shrink-0 ml-2">
+                <span className={`text-[11px] font-semibold shrink-0 ml-2 ${mutedCls}`}>
                   {formatDistance(p.distanceMeters, lang)}
                 </span>
               </button>
@@ -367,7 +528,7 @@ export function LeftHudColumn({
           </div>
         )}
 
-        {/* Saved Favorites Row */}
+        {/* Saved Favorites */}
         {(homeFav || workFav) && (
           <div className="flex items-center gap-1.5">
             {homeFav && (
@@ -382,9 +543,9 @@ export function LeftHudColumn({
                     lng: homeFav.lng,
                   })
                 }
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition ${subCardCls}`}
+                className={`flex-1 h-9 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${subtleBtnCls}`}
               >
-                <Home className="w-3.5 h-3.5 text-sky-400" />
+                <Home className="w-3.5 h-3.5 text-[#3E6AE1]" />
                 <span className="truncate">{t.home}</span>
               </button>
             )}
@@ -400,175 +561,53 @@ export function LeftHudColumn({
                     lng: workFav.lng,
                   })
                 }
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition ${subCardCls}`}
+                className={`flex-1 h-9 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${subtleBtnCls}`}
               >
-                <Briefcase className="w-3.5 h-3.5 text-amber-400" />
+                <Briefcase className="w-3.5 h-3.5 text-amber-500" />
                 <span className="truncate">{t.work}</span>
               </button>
             )}
           </div>
         )}
-
-        {/* Active Route Control + External Map Fallback */}
-        {route && (
-          <div className="pt-2 border-t border-white/10 flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs">
-              <div className="min-w-0">
-                <div className="font-extrabold truncate">{route.destination.name}</div>
-                <div className="text-[11px] opacity-75">
-                  {formatDistance(remainingMeters, lang)} · {formatDuration(remainingSeconds, lang)}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onCancelRoute}
-                className="px-2.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 font-bold text-xs shrink-0"
-              >
-                {t.cancelNav}
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <a
-                href={getGoogleMapsUrl(route.destination)}
-                target="_blank"
-                rel="noreferrer"
-                className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-xl text-[11px] font-bold transition ${subCardCls}`}
-              >
-                <ExternalLink className="w-3 h-3" />
-                <span>{t.openGoogleMaps}</span>
-              </a>
-              <a
-                href={getAppleMapsUrl(route.destination)}
-                target="_blank"
-                rel="noreferrer"
-                className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-xl text-[11px] font-bold transition ${subCardCls}`}
-              >
-                <ExternalLink className="w-3 h-3" />
-                <span>{t.openAppleMaps}</span>
-              </a>
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* Bottom Left Card: Speedometer, Trip Computer & Parking Saver */}
-      <div
-        className={`pointer-events-auto flex flex-col gap-2.5 p-3.5 rounded-3xl border backdrop-blur-xl shadow-2xl transition-colors ${
-          isOverspeed
-            ? 'bg-rose-950/85 border-rose-400 text-white shadow-rose-500/30'
-            : glassCls
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-5xl font-black tabular-nums tracking-tight leading-none">
-                {Math.round(speedKmh)}
-              </span>
-              <span className="text-xs font-bold opacity-70">km/h</span>
-            </div>
-            {isOverspeed && (
-              <div className="text-[11px] font-extrabold text-rose-300 animate-pulse mt-0.5">
-                {t.overspeedWarning}
-              </div>
-            )}
-          </div>
-
-          {/* Speed Limit Adjuster */}
-          <div className="flex flex-col items-end gap-1">
-            <span className="text-[10px] font-bold opacity-70">{t.speedLimit}</span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => onChangeSpeedLimit(Math.max(30, speedLimitKmh - 10))}
-                className={`w-7 h-7 rounded-lg font-bold text-sm ${subCardCls}`}
-              >
-                -
-              </button>
-              <span className="w-9 h-9 rounded-full border-2 border-rose-500 bg-white text-slate-900 font-black text-xs flex items-center justify-center">
-                {speedLimitKmh}
-              </span>
-              <button
-                type="button"
-                onClick={() => onChangeSpeedLimit(Math.min(180, speedLimitKmh + 10))}
-                className={`w-7 h-7 rounded-lg font-bold text-sm ${subCardCls}`}
-              >
-                +
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Trip Stats */}
-        <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-white/10 text-center">
-          <div>
-            <div className="text-[10px] opacity-65 font-semibold">{t.tripDistance}</div>
-            <div className="text-xs font-extrabold tabular-nums">
-              {(trip.distanceMeters / 1000).toFixed(1)} km
-            </div>
-          </div>
-          <div>
-            <div className="text-[10px] opacity-65 font-semibold">{t.tripTime}</div>
-            <div className="text-xs font-extrabold tabular-nums">{tripTimeStr}</div>
-          </div>
-          <div className="flex items-center justify-center gap-1">
-            <div>
-              <div className="text-[10px] opacity-65 font-semibold">{t.tripMax}</div>
-              <div className="text-xs font-extrabold tabular-nums">
-                {Math.round(trip.maxSpeedKmh)}
-              </div>
-            </div>
+      {/* 4. Bottom Parking Bar */}
+      <div className={`p-3 border-t shrink-0 flex items-center gap-1.5 ${dividerCls}`}>
+        <button
+          type="button"
+          onClick={onSaveParking}
+          className={`flex-1 h-9 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${subtleBtnCls}`}
+        >
+          <ParkingCircle className="w-4 h-4 text-amber-500" />
+          <span>{t.saveParking}</span>
+        </button>
+        {parkingSpot && (
+          <>
             <button
               type="button"
-              onClick={onResetTrip}
-              title={t.resetTrip}
-              className={`p-1 rounded-lg ${subCardCls}`}
+              onClick={() =>
+                onStartRoute({
+                  id: 'parking-spot',
+                  name: lang === 'th' ? 'จุดจอดรถที่บันทึกไว้' : 'Saved Parking Spot',
+                  subtitle: new Date(parkingSpot.savedAt).toLocaleTimeString(),
+                  lat: parkingSpot.lat,
+                  lng: parkingSpot.lng,
+                })
+              }
+              title={t.goToParking}
+              className="h-9 px-3 rounded-xl bg-[#3E6AE1] text-white text-xs font-semibold flex items-center gap-1.5"
             >
-              <RotateCcw className="w-3 h-3" />
+              <Car className="w-3.5 h-3.5" />
             </button>
-          </div>
-        </div>
-
-        {/* Parking Saver */}
-        <div className="flex items-center gap-1.5 pt-1">
-          <button
-            type="button"
-            onClick={onSaveParking}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/30 text-amber-300 text-xs font-bold transition active:scale-95"
-          >
-            <ParkingCircle className="w-4 h-4" />
-            <span>{t.saveParking}</span>
-          </button>
-          {parkingSpot && (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  onStartRoute({
-                    id: 'parking-spot',
-                    name: lang === 'th' ? 'จุดจอดรถที่บันทึกไว้' : 'Saved Parking Spot',
-                    subtitle: new Date(parkingSpot.savedAt).toLocaleTimeString(),
-                    lat: parkingSpot.lat,
-                    lng: parkingSpot.lng,
-                  })
-                }
-                title={t.goToParking}
-                className="p-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 text-sky-300 border border-sky-400/30"
-              >
-                <Car className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onClearParking}
-                title="Clear Parking"
-                className={`p-2 rounded-xl ${subCardCls}`}
-              >
-                <Heart className="w-4 h-4 hidden" />
-                <X className="w-4 h-4" />
-              </button>
-            </>
-          )}
-        </div>
+            <button
+              type="button"
+              onClick={onClearParking}
+              className={`h-9 w-9 rounded-xl flex items-center justify-center ${subtleBtnCls}`}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
       </div>
     </aside>
   );

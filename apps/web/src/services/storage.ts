@@ -15,7 +15,6 @@ export interface ParkingSpot {
   lat: number;
   lng: number;
   savedAt: number;
-  note?: string;
 }
 
 export interface UserSettings {
@@ -24,13 +23,15 @@ export interface UserSettings {
   themeMode: ThemeMode;
   speedLimitKmh: number;
   voiceEnabled: boolean;
+  ytApiKey: string;
 }
 
 const KEYS = {
-  settings: 'cardash_settings_v1',
+  settings: 'cardash_settings_v2',
   parking: 'cardash_parking_v1',
   favorites: 'cardash_favorites_v1',
   clientId: 'cardash_client_id_v1',
+  deviceName: 'cardash_device_name_v1',
 };
 
 export function generateRoomCode(): string {
@@ -46,11 +47,33 @@ export function getOrCreateClientId(): string {
   try {
     const existing = localStorage.getItem(KEYS.clientId);
     if (existing) return existing;
-    const id = `c_${Math.random().toString(36).slice(2, 10)}`;
+    const id = `dev_${Math.random().toString(36).slice(2, 10)}`;
     localStorage.setItem(KEYS.clientId, id);
     return id;
   } catch {
-    return `c_${Math.random().toString(36).slice(2, 10)}`;
+    return `dev_${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+export function detectDefaultDeviceName(): string {
+  try {
+    const saved = localStorage.getItem(KEYS.deviceName);
+    if (saved) return saved;
+  } catch {
+    // Ignore
+  }
+  const ua = navigator.userAgent;
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Android/i.test(ua)) return 'Android Phone';
+  return 'Mobile Device';
+}
+
+export function saveDeviceName(name: string): void {
+  try {
+    localStorage.setItem(KEYS.deviceName, name);
+  } catch {
+    // Ignore
   }
 }
 
@@ -61,6 +84,7 @@ export function loadSettings(): UserSettings {
     themeMode: 'auto',
     speedLimitKmh: 90,
     voiceEnabled: true,
+    ytApiKey: '',
   };
   try {
     const raw = localStorage.getItem(KEYS.settings);
@@ -78,7 +102,7 @@ export function saveSettings(settings: UserSettings): void {
   try {
     localStorage.setItem(KEYS.settings, JSON.stringify(settings));
   } catch {
-    // Ignore storage quota errors
+    // Ignore
   }
 }
 

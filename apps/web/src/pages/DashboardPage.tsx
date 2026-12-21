@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Crosshair } from 'lucide-react';
 import {
-  computeBearing,
+  applyMusicAction,
+  createInitialMusicState,
   distanceToPolylineMeters,
   haversineDistanceMeters,
+  type ConnectedPhoneDevice,
   type GpsPayload,
-  type PlaybackState,
-  type QueueTrack,
-  type RoomState,
+  type MusicAction,
+  type MusicState,
+  type PhoneToHubMessage,
 } from '@car-dash/shared';
 import { DEFAULT_CENTER } from '../config';
 import { TRANSLATIONS } from '../i18n';
 import { FullscreenMap } from '../components/FullscreenMap';
 import { LeftHudColumn, type TripStats } from '../components/LeftHudColumn';
 import { QrSyncModal } from '../components/QrSyncModal';
-import { RightHudColumn } from '../components/RightHudColumn';
+import { RightHudColumn, type RightPanelTab } from '../components/RightHudColumn';
 import { TopHudBar, type GpsSourceKind } from '../components/TopHudBar';
 import { fetchRoute, type ActiveRoute, type PlaceSuggestion } from '../services/navigation';
+import { IpadPeerHub } from '../services/peerSync';
 import { fetchNearbyPois, type PoiCategory, type PoiResult } from '../services/poi';
-import { RoomClient } from '../services/roomClient';
 import {
   generateRoomCode,
   getOrCreateClientId,
@@ -43,26 +46,21 @@ export function DashboardPage() {
 
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  const [rightTab, setRightTab] = useState<RightPanelTab>('media');
   const [qrOpen, setQrOpen] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
 
-  // GPS & Demo Mode
-  const [demoMode, setDemoMode] = useState(false);
+  // Real GPS Sources only (no demo mode)
   const [ipadGps, setIpadGps] = useState<GpsPayload | null>(null);
-  const [phoneGps, setPhoneGps] = useState<GpsPayload | null>(null);
-  const [demoGps, setDemoGps] = useState<GpsPayload | null>(null);
+  const [phoneGpsMap, setPhoneGpsMap] = useState<Record<string, GpsPayload>>({});
+  const [activeGpsDeviceId, setActiveGpsDeviceId] = useState<string | null>(null);
   const [followCar, setFollowCar] = useState(true);
 
-  // Room Sync State
-  const [wsConnected, setWsConnected] = useState(false);
-  const [roomState, setRoomState] = useState<RoomState>(() => ({
-    roomId: settings.roomId,
-    gps: null,
-    queue: [],
-    playback: { currentTrack: null, isPlaying: false, updatedAt: Date.now() },
-    clients: { hosts: 1, gpsSenders: 0, guests: 0 },
-  }));
-  const roomClientRef = useRef<RoomClient | null>(null);
+  // Multi-Device PeerJS WebRTC Hub
+  const [hubStatus, setHubStatus] = useState<'connecting' | 'ready' | 'error'>('connecting');
+  const [devices, setDevices] = useState<ConnectedPhoneDevice[]>([]);
+  const [musicState, setMusicState] = useState<MusicState>(() => createInitialMusicState());
+  const hubRef = useRef<IpadPeerHub | null>(null);
 
   // Navigation State
   const [route, setRoute] = useState<ActiveRoute | null>(null);
@@ -86,34 +84,76 @@ export function DashboardPage() {
   const prevTripPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastOverspeedBeepRef = useRef<number>(0);
 
-  // Persist settings changes
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
 
-  // Connect RoomClient WebSocket as Host
+  // Ref for remote nav destination command handler
+  const startRouteRef = useRef<(dest: PlaceSuggestion) => Promise<void>>(async () => {});
+
+  // Start iPad PeerJS Hub
   useEffect(() => {
-    const client = new RoomClient(settings.roomId, 'host', clientId, {
-      onState: (next) => {
-        setRoomState(next);
-        if (next.gps) setPhoneGps(next.gps);
+    const hub = new IpadPeerHub(settings.roomId, {
+      onStatus: (status) => setHubStatus(status),
+      onDevicesChange: (nextDevices) => {
+        setDevices(nextDevices);
+        // Auto-select first GPS-sharing phone if no phone is currently pinned
+        setActiveGpsDeviceId((curr) => {
+          if (curr && nextDevices.some((d) => d.deviceId === curr && d.gpsSharing)) {
+            return curr;
+          }
+          const sharing = nextDevices.find((d) => d.gpsSharing);
+          return sharing ? sharing.deviceId : null;
+        });
       },
-      onGps: (gpsPayload) => {
-        setPhoneGps(gpsPayload);
-      },
-      onConnectionChange: (connected) => {
-        setWsConnected(connected);
+      onMessage: (deviceId, msg: PhoneToHubMessage) => {
+        if (msg.type === 'phone:gps') {
+          setPhoneGpsMap((prev) => ({ ...prev, [deviceId]: msg.payload }));
+          setActiveGpsDeviceId((curr) => curr ?? deviceId);
+          return;
+        }
+        if (msg.type === 'phone:gps_toggle') {
+          if (msg.gpsSharing) {
+            setActiveGpsDeviceId((curr) => curr ?? deviceId);
+          } else {
+            setActiveGpsDeviceId((curr) => (curr === deviceId ? null : curr));
+          }
+          return;
+        }
+        if (
+          msg.type === 'music:add' ||
+          msg.type === 'music:remove' ||
+          msg.type === 'music:vote' ||
+          msg.type === 'music:play_now' ||
+          msg.type === 'music:control'
+        ) {
+          setMusicState((prev) => applyMusicAction(prev, msg));
+          return;
+        }
+        if (msg.type === 'nav:set_destination') {
+          void startRouteRef.current({
+            id: `remote-${Date.now()}`,
+            name: msg.destination.name,
+            subtitle: msg.destination.subtitle,
+            lat: msg.destination.lat,
+            lng: msg.destination.lng,
+          });
+          return;
+        }
+        if (msg.type === 'nav:cancel') {
+          setRoute(null);
+        }
       },
     });
-    roomClientRef.current = client;
-    client.connect();
+    hubRef.current = hub;
+    hub.start();
     return () => {
-      client.disconnect();
-      roomClientRef.current = null;
+      hub.destroy();
+      hubRef.current = null;
     };
-  }, [settings.roomId, clientId]);
+  }, [settings.roomId]);
 
-  // iPad Geolocation Watcher (baseline/fallback)
+  // iPad Geolocation Watcher (baseline real GPS)
   useEffect(() => {
     if (!('geolocation' in navigator)) return;
     const watchId = navigator.geolocation.watchPosition(
@@ -133,72 +173,39 @@ export function DashboardPage() {
         });
       },
       () => {
-        // Silently keep last known or default center
+        // Wait for GPS lock
       },
       { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
   }, []);
 
-  // Optional Demo GPS simulation for testing without driving
-  useEffect(() => {
-    if (!demoMode) {
-      setDemoGps(null);
-      return;
-    }
-    let idx = 0;
-    const id = window.setInterval(() => {
-      if (route && route.coordinates.length > 1) {
-        const pt = route.coordinates[idx % route.coordinates.length];
-        const nextPt = route.coordinates[(idx + 1) % route.coordinates.length];
-        const bearing = computeBearing(
-          { lat: pt[1], lng: pt[0] },
-          { lat: nextPt[1], lng: nextPt[0] }
-        );
-        idx++;
-        setDemoGps({
-          lat: pt[1],
-          lng: pt[0],
-          speedKmh: 62 + Math.round(Math.sin(idx / 3) * 14),
-          heading: bearing,
-          accuracy: 5,
-          timestamp: Date.now(),
-        });
-      } else {
-        idx++;
-        const angle = (idx * 0.08) % (Math.PI * 2);
-        const lat = DEFAULT_CENTER.lat + Math.sin(angle) * 0.008;
-        const lng = DEFAULT_CENTER.lng + Math.cos(angle) * 0.008;
-        setDemoGps({
-          lat,
-          lng,
-          speedKmh: 58 + Math.round(Math.cos(idx / 2) * 10),
-          heading: ((angle * 180) / Math.PI + 90) % 360,
-          accuracy: 5,
-          timestamp: Date.now(),
-        });
-      }
-    }, 1000);
-    return () => clearInterval(id);
-  }, [demoMode, route]);
-
-  // Select Active GPS Source (Demo > fresh Phone GPS Bridge > iPad GPS)
-  const { activeGps, gpsSource } = useMemo<{
+  // Select Active Real GPS Source (Pinned Phone GPS > iPad GPS > Waiting)
+  const { activeGps, gpsSource, gpsDeviceName } = useMemo<{
     activeGps: GpsPayload | null;
     gpsSource: GpsSourceKind;
+    gpsDeviceName?: string;
   }>(() => {
-    if (demoMode && demoGps) {
-      return { activeGps: demoGps, gpsSource: 'demo' };
+    if (activeGpsDeviceId) {
+      const phoneGps = phoneGpsMap[activeGpsDeviceId];
+      const dev = devices.find((d) => d.deviceId === activeGpsDeviceId);
+      if (phoneGps && Date.now() - phoneGps.timestamp < 20000) {
+        return { activeGps: phoneGps, gpsSource: 'phone', gpsDeviceName: dev?.deviceName };
+      }
     }
-    const phoneFresh = phoneGps && Date.now() - phoneGps.timestamp < 15000;
-    if (phoneFresh) {
-      return { activeGps: phoneGps, gpsSource: 'phone' };
+    // Check any other phone actively streaming GPS
+    for (const dev of devices) {
+      if (!dev.gpsSharing) continue;
+      const g = phoneGpsMap[dev.deviceId];
+      if (g && Date.now() - g.timestamp < 20000) {
+        return { activeGps: g, gpsSource: 'phone', gpsDeviceName: dev.deviceName };
+      }
     }
     if (ipadGps) {
       return { activeGps: ipadGps, gpsSource: 'ipad' };
     }
-    return { activeGps: null, gpsSource: 'ipad' };
-  }, [demoMode, demoGps, phoneGps, ipadGps]);
+    return { activeGps: null, gpsSource: 'waiting' };
+  }, [activeGpsDeviceId, phoneGpsMap, devices, ipadGps]);
 
   const currentPos = useMemo(
     () => ({
@@ -228,7 +235,7 @@ export function DashboardPage() {
         ...old,
         distanceMeters,
         maxSpeedKmh: Math.max(old.maxSpeedKmh, speedKmh),
-        avgSpeedKmh: (distanceMeters / 1000) / elapsedHrs,
+        avgSpeedKmh: distanceMeters / 1000 / elapsedHrs,
       };
     });
 
@@ -244,7 +251,7 @@ export function DashboardPage() {
     }
   }, [activeGps, speedKmh, audioUnlocked, settings.voiceEnabled, settings.speedLimitKmh]);
 
-  // Fetch Weather every 15 minutes
+  // Fetch Weather every 15m
   useEffect(() => {
     let cancelled = false;
     const run = async () => {
@@ -252,7 +259,7 @@ export function DashboardPage() {
         const w = await fetchWeather(currentPos.lat, currentPos.lng);
         if (!cancelled) setWeather(w);
       } catch {
-        // Ignore offline weather error
+        // Ignore
       }
     };
     void run();
@@ -263,7 +270,6 @@ export function DashboardPage() {
     };
   }, [Math.round(currentPos.lat * 10), Math.round(currentPos.lng * 10)]);
 
-  // Determine Day/Night theme
   const isDark = useMemo(() => {
     if (settings.themeMode === 'night') return true;
     if (settings.themeMode === 'day') return false;
@@ -272,7 +278,6 @@ export function DashboardPage() {
     return hr < 6 || hr >= 18;
   }, [settings.themeMode, weather]);
 
-  // Route Progression, Voice Guidance & Auto Re-route
   const startRoute = useCallback(
     async (dest: PlaceSuggestion) => {
       setRerouting(true);
@@ -292,7 +297,7 @@ export function DashboardPage() {
           lastSpokenStepRef.current = 0;
         }
       } catch {
-        // Keep previous route if fetch fails
+        // Keep current state
       } finally {
         setRerouting(false);
       }
@@ -300,19 +305,18 @@ export function DashboardPage() {
     [currentPos, settings.lang, settings.voiceEnabled]
   );
 
+  startRouteRef.current = startRoute;
+
   useEffect(() => {
     if (!route || !activeGps) return;
     const pos = { lat: activeGps.lat, lng: activeGps.lng };
 
-    // Check arrival (< 35m from destination)
-    const distToDest = haversineDistanceMeters(pos, route.destination);
-    if (distToDest < 35) {
+    if (haversineDistanceMeters(pos, route.destination) < 35) {
       speakNavigation(TRANSLATIONS[settings.lang].arrived, settings.lang, settings.voiceEnabled);
       setRoute(null);
       return;
     }
 
-    // Advance maneuver step when within 40m of next step's maneuver point
     const nextIdx = Math.min(route.steps.length - 1, currentStepIndex + 1);
     const nextStep = route.steps[nextIdx];
     if (nextStep && nextIdx > currentStepIndex) {
@@ -333,7 +337,6 @@ export function DashboardPage() {
       }
     }
 
-    // Auto re-route if off-route > 65m (throttled every 12s)
     const offRouteDist = distanceToPolylineMeters(pos, route.coordinates);
     if (offRouteDist > 65 && !rerouting && Date.now() - lastRerouteAtRef.current > 12000) {
       lastRerouteAtRef.current = Date.now();
@@ -353,7 +356,37 @@ export function DashboardPage() {
     };
   }, [route, currentStepIndex]);
 
-  // Handlers for Audio Unlock, POIs, Favorites, Parking, Music Pool
+  // Broadcast HubSnapshot to ALL connected phones whenever hub state updates
+  useEffect(() => {
+    hubRef.current?.broadcastSnapshot({
+      hubId: settings.roomId,
+      activeGpsDeviceId,
+      devices,
+      queue: musicState.queue,
+      playback: musicState.playback,
+      speedKmh,
+      destinationName: route?.destination.name ?? null,
+      remainingMeters,
+      remainingSeconds,
+      ytApiKey: settings.ytApiKey || undefined,
+    });
+  }, [
+    settings.roomId,
+    settings.ytApiKey,
+    activeGpsDeviceId,
+    devices,
+    musicState.queue,
+    musicState.playback,
+    Math.round(speedKmh),
+    route?.destination.name,
+    remainingMeters,
+    remainingSeconds,
+  ]);
+
+  const dispatchMusic = (action: MusicAction) => {
+    setMusicState((prev) => applyMusicAction(prev, action));
+  };
+
   const handleUnlockAudio = () => {
     unlockSpeechAndAudio();
     void wakeLockController.enable();
@@ -401,81 +434,20 @@ export function DashboardPage() {
     saveParkingSpot(spot);
   };
 
-  // Music Pool actions (sync via Worker when online, or mutate local state offline)
-  const sendOrMutateMusic = (
-    msg:
-      | { type: 'music:add'; track: Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'> }
-      | { type: 'music:remove'; trackId: string }
-      | { type: 'music:vote'; trackId: string; clientId: string }
-      | { type: 'music:play_now'; trackId: string }
-      | { type: 'music:control'; action: 'play' | 'pause' | 'next' | 'prev' | 'sync_state'; isPlaying?: boolean }
-  ) => {
-    const sent = roomClientRef.current?.send(msg);
-    if (sent) return;
-
-    // Offline local fallback so YouTube player works even without Worker running
-    setRoomState((prev) => {
-      const now = Date.now();
-      if (msg.type === 'music:add') {
-        const track: QueueTrack = {
-          ...msg.track,
-          id: `local-${now}`,
-          votes: 1,
-          votedBy: [],
-          addedAt: now,
-        };
-        if (!prev.playback.currentTrack) {
-          return {
-            ...prev,
-            playback: { currentTrack: track, isPlaying: true, updatedAt: now },
-          };
-        }
-        return { ...prev, queue: [...prev.queue, track] };
-      }
-      if (msg.type === 'music:remove') {
-        return { ...prev, queue: prev.queue.filter((q) => q.id !== msg.trackId) };
-      }
-      if (msg.type === 'music:play_now') {
-        const found = prev.queue.find((q) => q.id === msg.trackId);
-        if (!found) return prev;
-        return {
-          ...prev,
-          queue: prev.queue.filter((q) => q.id !== msg.trackId),
-          playback: { currentTrack: found, isPlaying: true, updatedAt: now },
-        };
-      }
-      if (msg.type === 'music:control') {
-        if (msg.action === 'next') {
-          const [next, ...rest] = prev.queue;
-          return {
-            ...prev,
-            queue: rest,
-            playback: { currentTrack: next ?? null, isPlaying: Boolean(next), updatedAt: now },
-          };
-        }
-        if (msg.action === 'play' || msg.action === 'pause') {
-          return {
-            ...prev,
-            playback: { ...prev.playback, isPlaying: msg.action === 'play', updatedAt: now },
-          };
-        }
-        if (msg.action === 'sync_state' && typeof msg.isPlaying === 'boolean') {
-          return {
-            ...prev,
-            playback: { ...prev.playback, isPlaying: msg.isPlaying, updatedAt: now },
-          };
-        }
-      }
-      return prev;
-    });
-  };
-
   return (
     <main className="relative w-screen h-screen overflow-hidden select-none">
       {/* Layer 0: Always-behind Fullscreen Map */}
       <FullscreenMap
         isDark={isDark}
-        gps={activeGps ?? { ...DEFAULT_CENTER, speedKmh: 0, heading: 0, accuracy: 20, timestamp: Date.now() }}
+        gps={
+          activeGps ?? {
+            ...DEFAULT_CENTER,
+            speedKmh: 0,
+            heading: 0,
+            accuracy: 25,
+            timestamp: Date.now(),
+          }
+        }
         followCar={followCar}
         onUserDrag={() => setFollowCar(false)}
         route={route}
@@ -494,105 +466,130 @@ export function DashboardPage() {
         }
       />
 
-      {/* Layer 20: Floating Top HUD Bar */}
-      <TopHudBar
-        isDark={isDark}
-        lang={settings.lang}
-        themeMode={settings.themeMode}
-        weather={weather}
-        gpsSource={gpsSource}
-        wsConnected={wsConnected}
-        gpsSendersCount={roomState.clients.gpsSenders}
-        guestsCount={roomState.clients.guests}
-        audioUnlocked={audioUnlocked}
-        voiceEnabled={settings.voiceEnabled}
-        route={route}
-        currentStepIndex={currentStepIndex}
-        remainingMeters={remainingMeters}
-        remainingSeconds={remainingSeconds}
-        rerouting={rerouting}
-        onUnlockAudio={handleUnlockAudio}
-        onToggleVoice={() => setSettings((s) => ({ ...s, voiceEnabled: !s.voiceEnabled }))}
-        onCycleTheme={() =>
-          setSettings((s) => ({
-            ...s,
-            themeMode: s.themeMode === 'auto' ? 'day' : s.themeMode === 'day' ? 'night' : 'auto',
-          }))
-        }
-        onToggleLang={() =>
-          setSettings((s) => ({ ...s, lang: s.lang === 'th' ? 'en' : 'th' }))
-        }
-        onOpenQr={() => setQrOpen(true)}
-        onToggleDemoGps={() => setDemoMode((d) => !d)}
-      />
+      {/* Layer 10: Structured Non-Overlapping Tesla HUD Grid */}
+      <div className="pointer-events-none fixed inset-0 z-10 flex flex-col p-3 gap-2.5">
+        <TopHudBar
+          isDark={isDark}
+          lang={settings.lang}
+          themeMode={settings.themeMode}
+          weather={weather}
+          gpsSource={gpsSource}
+          gpsDeviceName={gpsDeviceName}
+          hubStatus={hubStatus}
+          connectedCount={devices.length}
+          audioUnlocked={audioUnlocked}
+          voiceEnabled={settings.voiceEnabled}
+          onUnlockAudio={handleUnlockAudio}
+          onToggleVoice={() => setSettings((s) => ({ ...s, voiceEnabled: !s.voiceEnabled }))}
+          onCycleTheme={() =>
+            setSettings((s) => ({
+              ...s,
+              themeMode: s.themeMode === 'auto' ? 'day' : s.themeMode === 'day' ? 'night' : 'auto',
+            }))
+          }
+          onToggleLang={() =>
+            setSettings((s) => ({ ...s, lang: s.lang === 'th' ? 'en' : 'th' }))
+          }
+          onOpenQr={() => setQrOpen(true)}
+          onOpenDevicesTab={() => {
+            setRightOpen(true);
+            setRightTab('devices');
+          }}
+        />
 
-      {/* Layer 20: Left Floating Card Column */}
-      <LeftHudColumn
-        open={leftOpen}
-        onToggleOpen={() => setLeftOpen((v) => !v)}
-        isDark={isDark}
-        lang={settings.lang}
-        currentPos={currentPos}
-        speedKmh={speedKmh}
-        speedLimitKmh={settings.speedLimitKmh}
-        onChangeSpeedLimit={(next) => setSettings((s) => ({ ...s, speedLimitKmh: next }))}
-        trip={trip}
-        onResetTrip={() => {
-          prevTripPosRef.current = null;
-          setTrip({ distanceMeters: 0, startedAt: Date.now(), maxSpeedKmh: 0, avgSpeedKmh: 0 });
-        }}
-        followCar={followCar}
-        onRecenter={() => setFollowCar(true)}
-        route={route}
-        remainingMeters={remainingMeters}
-        remainingSeconds={remainingSeconds}
-        onStartRoute={(dest) => void startRoute(dest)}
-        onCancelRoute={() => setRoute(null)}
-        pois={pois}
-        activePoiCategory={activePoiCat}
-        onSearchPoi={(cat) => void handleSearchPoi(cat)}
-        onClearPois={() => {
-          setActivePoiCat(null);
-          setPois([]);
-        }}
-        favorites={favorites}
-        onSaveFavorite={handleSaveFavorite}
-        parkingSpot={parkingSpot}
-        onSaveParking={handleSaveParking}
-        onClearParking={() => {
-          setParkingSpot(null);
-          saveParkingSpot(null);
-        }}
-      />
+        {/* Middle Row: Left Card | Open Center Map | Right Card */}
+        <div className="flex-1 min-h-0 flex items-stretch justify-between gap-3">
+          <LeftHudColumn
+            open={leftOpen}
+            onToggleOpen={() => setLeftOpen((v) => !v)}
+            isDark={isDark}
+            lang={settings.lang}
+            currentPos={currentPos}
+            speedKmh={speedKmh}
+            speedLimitKmh={settings.speedLimitKmh}
+            onChangeSpeedLimit={(next) => setSettings((s) => ({ ...s, speedLimitKmh: next }))}
+            trip={trip}
+            onResetTrip={() => {
+              prevTripPosRef.current = null;
+              setTrip({ distanceMeters: 0, startedAt: Date.now(), maxSpeedKmh: 0, avgSpeedKmh: 0 });
+            }}
+            route={route}
+            currentStepIndex={currentStepIndex}
+            remainingMeters={remainingMeters}
+            remainingSeconds={remainingSeconds}
+            rerouting={rerouting}
+            onStartRoute={(dest) => void startRoute(dest)}
+            onCancelRoute={() => setRoute(null)}
+            pois={pois}
+            activePoiCategory={activePoiCat}
+            onSearchPoi={(cat) => void handleSearchPoi(cat)}
+            onClearPois={() => {
+              setActivePoiCat(null);
+              setPois([]);
+            }}
+            favorites={favorites}
+            onSaveFavorite={handleSaveFavorite}
+            parkingSpot={parkingSpot}
+            onSaveParking={handleSaveParking}
+            onClearParking={() => {
+              setParkingSpot(null);
+              saveParkingSpot(null);
+            }}
+          />
 
-      {/* Layer 20: Right Floating Card Column */}
-      <RightHudColumn
-        open={rightOpen}
-        onToggleOpen={() => setRightOpen((v) => !v)}
-        isDark={isDark}
-        lang={settings.lang}
-        clientId={clientId}
-        playback={roomState.playback}
-        queue={roomState.queue}
-        guestsCount={roomState.clients.guests}
-        onAddTrack={(track) => sendOrMutateMusic({ type: 'music:add', track })}
-        onRemoveTrack={(trackId) => sendOrMutateMusic({ type: 'music:remove', trackId })}
-        onVoteTrack={(trackId) => sendOrMutateMusic({ type: 'music:vote', trackId, clientId })}
-        onPlayNow={(trackId) => sendOrMutateMusic({ type: 'music:play_now', trackId })}
-        onControl={(action, isPlaying) =>
-          sendOrMutateMusic({ type: 'music:control', action, isPlaying })
-        }
-        onOpenQr={() => setQrOpen(true)}
-      />
+          {/* Open Map Center */}
+          <div className="flex-1 min-w-0 relative">
+            {!followCar && (
+              <button
+                type="button"
+                onClick={() => setFollowCar(true)}
+                className={`pointer-events-auto absolute bottom-2 left-1/2 -translate-x-1/2 h-9 px-3.5 rounded-xl border backdrop-blur-2xl shadow-lg flex items-center gap-1.5 text-xs font-semibold transition active:scale-95 ${
+                  isDark
+                    ? 'bg-[#16181D]/92 text-white border-white/10'
+                    : 'bg-[#F7F8FA]/94 text-[#171A20] border-black/10'
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5 text-[#3E6AE1]" />
+                <span>{TRANSLATIONS[settings.lang].recenter}</span>
+              </button>
+            )}
+          </div>
 
-      {/* Layer 50: QR Connect Modal */}
+          <RightHudColumn
+            open={rightOpen}
+            onToggleOpen={() => setRightOpen((v) => !v)}
+            activeTab={rightTab}
+            onChangeTab={setRightTab}
+            isDark={isDark}
+            lang={settings.lang}
+            clientId={clientId}
+            playback={musicState.playback}
+            queue={musicState.queue}
+            devices={devices}
+            activeGpsDeviceId={activeGpsDeviceId}
+            ytApiKey={settings.ytApiKey}
+            onSaveYtApiKey={(ytApiKey) => setSettings((s) => ({ ...s, ytApiKey }))}
+            onSelectGpsDevice={(id) => setActiveGpsDeviceId(id)}
+            onKickDevice={(id) => hubRef.current?.kickDevice(id)}
+            onAddTrack={(track) => dispatchMusic({ type: 'music:add', track })}
+            onRemoveTrack={(trackId) => dispatchMusic({ type: 'music:remove', trackId })}
+            onVoteTrack={(trackId) => dispatchMusic({ type: 'music:vote', trackId, clientId })}
+            onPlayNow={(trackId) => dispatchMusic({ type: 'music:play_now', trackId })}
+            onControl={(action, isPlaying) =>
+              dispatchMusic({ type: 'music:control', action, isPlaying })
+            }
+            onOpenQr={() => setQrOpen(true)}
+          />
+        </div>
+      </div>
+
+      {/* Unified Phone Pairing QR Modal */}
       <QrSyncModal
         open={qrOpen}
         roomId={settings.roomId}
         lang={settings.lang}
-        gpsSendersCount={roomState.clients.gpsSenders}
-        guestsCount={roomState.clients.guests}
-        wsConnected={wsConnected}
+        hubStatus={hubStatus}
+        connectedCount={devices.length}
         onClose={() => setQrOpen(false)}
         onRegenerateRoom={() => setSettings((s) => ({ ...s, roomId: generateRoomCode() }))}
       />

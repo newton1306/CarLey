@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { DashboardPage } from './pages/DashboardPage';
-import { MusicGuestPage } from './pages/MusicGuestPage';
-import { PhoneGpsPage } from './pages/PhoneGpsPage';
+import { MobileCompanionPage } from './pages/MobileCompanionPage';
 
 function parseHashRoute(): { path: string; room: string } {
   const raw = window.location.hash.replace(/^#/, '') || '/';
@@ -20,11 +19,8 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  if (route.path === '/gps') {
-    return <PhoneGpsPage roomId={route.room} />;
-  }
-  if (route.path === '/party') {
-    return <MusicGuestPage roomId={route.room} />;
+  if (route.path === '/mobile' || route.path === '/gps' || route.path === '/party') {
+    return <MobileCompanionPage roomId={route.room} />;
   }
   return <DashboardPage />;
 }

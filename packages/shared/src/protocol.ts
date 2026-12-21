@@ -1,5 +1,3 @@
-export type ClientRole = 'host' | 'gps' | 'guest';
-
 export interface GpsPayload {
   lat: number;
   lng: number;
@@ -29,33 +27,70 @@ export interface PlaybackState {
   updatedAt: number;
 }
 
-export interface RoomClientsCount {
-  hosts: number;
-  gpsSenders: number;
-  guests: number;
+export type DevicePlatform = 'iOS' | 'Android' | 'Web';
+
+export interface ConnectedPhoneDevice {
+  deviceId: string;
+  deviceName: string;
+  platform: DevicePlatform;
+  gpsSharing: boolean;
+  lastGps?: GpsPayload | null;
+  connectedAt: number;
+  lastSeenAt: number;
+  lastCommand?: string;
 }
 
-export interface RoomState {
-  roomId: string;
-  gps: GpsPayload | null;
+export interface RemoteDestinationCommand {
+  name: string;
+  subtitle: string;
+  lat: number;
+  lng: number;
+  requestedBy: string;
+}
+
+export interface HubSnapshot {
+  hubId: string;
+  activeGpsDeviceId: string | null;
+  devices: ConnectedPhoneDevice[];
   queue: QueueTrack[];
   playback: PlaybackState;
-  clients: RoomClientsCount;
+  speedKmh: number;
+  destinationName: string | null;
+  remainingMeters: number;
+  remainingSeconds: number;
+  ytApiKey?: string;
 }
 
-export type ClientMessage =
-  | { type: 'hello'; role: ClientRole; clientId: string; name?: string }
-  | { type: 'gps:update'; payload: GpsPayload }
-  | { type: 'music:add'; track: Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'> }
-  | { type: 'music:remove'; trackId: string }
+export type PhoneToHubMessage =
+  | {
+      type: 'phone:hello';
+      deviceId: string;
+      deviceName: string;
+      platform: DevicePlatform;
+      gpsSharing: boolean;
+    }
+  | { type: 'phone:rename'; deviceId: string; deviceName: string }
+  | { type: 'phone:gps_toggle'; deviceId: string; gpsSharing: boolean }
+  | { type: 'phone:gps'; deviceId: string; payload: GpsPayload }
+  | {
+      type: 'music:add';
+      track: Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'>;
+      deviceName?: string;
+    }
+  | { type: 'music:remove'; trackId: string; deviceName?: string }
   | { type: 'music:vote'; trackId: string; clientId: string }
-  | { type: 'music:play_now'; trackId: string }
-  | { type: 'music:control'; action: 'play' | 'pause' | 'next' | 'prev' | 'sync_state'; isPlaying?: boolean }
-  | { type: 'ping' };
+  | { type: 'music:play_now'; trackId: string; deviceName?: string }
+  | {
+      type: 'music:control';
+      action: 'play' | 'pause' | 'next' | 'prev' | 'sync_state';
+      isPlaying?: boolean;
+      deviceName?: string;
+    }
+  | { type: 'nav:set_destination'; destination: RemoteDestinationCommand }
+  | { type: 'nav:cancel'; deviceName?: string }
+  | { type: 'ping'; ts: number };
 
-export type ServerMessage =
-  | { type: 'room:state'; state: RoomState }
-  | { type: 'gps:update'; payload: GpsPayload }
-  | { type: 'music:event'; action: string; message?: string }
-  | { type: 'pong'; ts: number }
-  | { type: 'error'; message: string };
+export type HubToPhoneMessage =
+  | { type: 'hub:snapshot'; snapshot: HubSnapshot }
+  | { type: 'hub:kicked'; reason: string }
+  | { type: 'pong'; ts: number };
