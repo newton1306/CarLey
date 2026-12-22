@@ -619,7 +619,7 @@ export function MobileCompanionPage({
             <Smartphone className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-[13px] sm:text-sm font-bold whitespace-nowrap">CarDash Mobile</div>
+            <div className="text-[13px] sm:text-sm font-bold whitespace-nowrap">CarLey Mobile</div>
             <div className={`text-[11px] font-mono ${mutedCls}`}>ROOM: {roomId}</div>
           </div>
         </div>

@@ -1,7 +1,7 @@
 {
-  "name": "CarDash Mobile Companion",
-  "short_name": "CarDash Mobile",
-  "description": "Mobile GPS Bridge, YouTube CarPool & Remote Navigation for CarDash iPad Hub.",
+  "name": "CarLey Mobile Companion",
+  "short_name": "CarLey Mobile",
+  "description": "Mobile GPS Bridge, YouTube CarPool & Remote Navigation for CarLey iPad Hub.",
   "theme_color": "#111317",
   "background_color": "#111317",
   "display": "standalone",

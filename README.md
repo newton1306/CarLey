@@ -1,6 +1,6 @@
-# CarDash — Tesla-Style iPad Air 4 HUD & Multi-Phone Companion PWA
+# CarLey — Tesla-Style iPad Air 4 HUD & Multi-Phone Companion PWA
 
-ระบบ Car Dashboard (PWA) สำหรับ **iPad Air 4** ที่ทำงานบน **GitHub Pages 100%** ฟรีและยั่งยืน (ไม่ต้องใช้ Backend Server, ไม่ต้องเสียค่า Apple Developer)
+ระบบ CarLey (PWA) สำหรับ **iPad Air 4** ที่ทำงานบน **GitHub Pages 100%** ฟรีและยั่งยืน (ไม่ต้องใช้ Backend Server, ไม่ต้องเสียค่า Apple Developer)
 
 ## สถาปัตยกรรม
 - **iPad Hub (`#/`)**: หน้าจอหลักสไตล์ Tesla V12 (แผนที่ OpenStreetMap เต็มจอ + การ์ดซ้าย-ขวาแบบ Grid ไม่ซ้อนทับกัน) ทำหน้าที่เป็นศูนย์กลางรับคำสั่งและแสดงผล

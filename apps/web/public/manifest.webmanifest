@@ -1,7 +1,7 @@
 {
-  "name": "CarDash — Tesla HUD",
-  "short_name": "CarDash",
-  "description": "Tesla-inspired iPad Car Dashboard & Multi-Phone Companion PWA hosted 100% on GitHub Pages.",
+  "name": "CarLey — Tesla HUD",
+  "short_name": "CarLey",
+  "description": "CarLey iPad Car Dashboard & Multi-Phone Companion PWA hosted 100% on GitHub Pages.",
   "theme_color": "#14161A",
   "background_color": "#14161A",
   "display": "standalone",
