@@ -152,7 +152,6 @@ export function RightHudColumn({
         ytPlayerRef.current = new window.YT.Player(playerHostRef.current, {
           width: '100%',
           height: '100%',
-          host: 'https://www.youtube-nocookie.com',
           videoId: initialTrackId,
           playerVars: {
             playsinline: 1,
