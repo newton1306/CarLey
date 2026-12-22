@@ -464,8 +464,17 @@ export function MobileCompanionPage({
 
       if (playlistId) {
         const isPurePlaylist = !videoId || /\/playlist\b/i.test(q);
+        const appendUniqueTracks = (extra: YouTubeTrackCandidate[]) => {
+          const mergeList = (prev: YouTubeTrackCandidate[]) => {
+            const seen = new Set(prev.map((t) => t.videoId));
+            const additions = extra.filter((t) => !seen.has(t.videoId));
+            return additions.length > 0 ? [...prev, ...additions] : prev;
+          };
+          setSongResults(mergeList);
+          setPendingPlaylist((p) => (p ? { ...p, tracks: mergeList(p.tracks) } : p));
+        };
         const [plRes, singleRes] = await Promise.all([
-          resolvePlaylistTracks(playlistId, snapshot?.ytApiKey, videoId ?? undefined),
+          resolvePlaylistTracks(playlistId, snapshot?.ytApiKey, videoId ?? undefined, appendUniqueTracks),
           !isPurePlaylist && videoId ? searchYouTubeTracks(q, snapshot?.ytApiKey) : Promise.resolve(null),
         ]);
 
@@ -972,14 +981,49 @@ export function MobileCompanionPage({
 
             <div className="flex flex-col gap-1.5">
               <div className={`text-[11px] font-semibold ${mutedCls}`}>
-                คิวถัดไป ({snapshot?.queue.length ?? 0})
+                รายการเพลง ({(snapshot?.queue.length ?? 0) + (snapshot?.playback.currentTrack ? 1 : 0)})
               </div>
+
+              {snapshot?.playback.currentTrack && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendToHub({
+                      type: 'music:control',
+                      action: snapshot.playback.isPlaying ? 'pause' : 'play',
+                      deviceName,
+                    })
+                  }
+                  className="flex items-center gap-2.5 p-2 rounded-xl border border-[#3E6AE1]/60 bg-[#3E6AE1]/15 text-left transition-all duration-300"
+                >
+                  <img
+                    src={snapshot.playback.currentTrack.thumbnail}
+                    alt=""
+                    className="w-12 h-8 rounded-lg object-cover shrink-0 ring-2 ring-[#3E6AE1]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#3E6AE1] animate-pulse shrink-0" />
+                      <span className="text-[10px] font-bold text-[#3E6AE1] uppercase">
+                        {snapshot.playback.isPlaying ? 'กำลังเล่น' : 'หยุดชั่วคราว'}
+                      </span>
+                    </div>
+                    <div className="text-xs font-bold truncate">
+                      {snapshot.playback.currentTrack.title}
+                    </div>
+                    <div className={`text-[10px] truncate ${mutedCls}`}>
+                      {snapshot.playback.currentTrack.artist} · {snapshot.playback.currentTrack.addedBy}
+                    </div>
+                  </div>
+                </button>
+              )}
+
               {(snapshot?.queue ?? []).map((track) => {
                 const voted = track.votedBy.includes(voteClientId);
                 return (
                   <div
                     key={track.id}
-                    className={`flex items-center gap-2.5 p-2 rounded-xl border ${cardCls}`}
+                    className={`flex items-center gap-2.5 p-2 rounded-xl border transition-all duration-300 ${cardCls}`}
                   >
                     <img
                       src={track.thumbnail}

@@ -89,12 +89,15 @@ describe('hubState collaborative music reducer', () => {
     state = applyMusicAction(state, { type: 'music:vote', trackId: q2Id, clientId: 'u1' });
     expect(state.queue[0].videoId).toBe('v3333333333');
 
-    state = applyMusicAction(state, { type: 'music:control', action: 'next' });
+    state = applyMusicAction(state, { type: 'music:control', action: 'next' }, 400);
     expect(state.playback.currentTrack?.videoId).toBe('v3333333333');
     expect(state.history).toHaveLength(1);
+    // Finished track v1111111111 is kept at bottom of queue instead of deleted
+    expect(state.queue.map((t) => t.videoId)).toEqual(['v2222222222', 'v1111111111']);
 
-    state = applyMusicAction(state, { type: 'music:control', action: 'prev' });
+    state = applyMusicAction(state, { type: 'music:control', action: 'prev' }, 500);
     expect(state.playback.currentTrack?.videoId).toBe('v1111111111');
+    expect(state.queue.map((t) => t.videoId)).toEqual(['v3333333333', 'v2222222222']);
   });
 
   it('prevents play or sync_state from setting isPlaying=true when no track or queue exists', () => {

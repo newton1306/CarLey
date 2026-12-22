@@ -6,10 +6,13 @@ import type { ActiveRoute } from '../services/navigation';
 import type { PoiResult } from '../services/poi';
 import type { ParkingSpot } from '../services/storage';
 
+export const DEFAULT_MAP_ZOOM = 15.5;
+
 interface FullscreenMapProps {
   isDark: boolean;
   gps: GpsPayload | null;
   followCar: boolean;
+  recenterTrigger?: number;
   onUserDrag: () => void;
   route: ActiveRoute | null;
   pois: PoiResult[];
@@ -32,6 +35,7 @@ export function FullscreenMap({
   isDark,
   gps,
   followCar,
+  recenterTrigger = 0,
   onUserDrag,
   route,
   pois,
@@ -62,6 +66,7 @@ export function FullscreenMap({
   const lastHeadingPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastCameraPosRef = useRef<{ lat: number; lng: number; bearing: number } | null>(null);
   const prevFollowRef = useRef<boolean>(followCar);
+  const prevRecenterTriggerRef = useRef<number>(recenterTrigger);
   const prevPanelLayoutRef = useRef<{ left: boolean; right: boolean }>({
     left: leftCardOpen,
     right: rightCardOpen,
@@ -115,7 +120,7 @@ export function FullscreenMap({
       container: containerRef.current,
       style: initialStyle,
       center: [gps?.lng ?? DEFAULT_CENTER.lng, gps?.lat ?? DEFAULT_CENTER.lat],
-      zoom: 15.5,
+      zoom: DEFAULT_MAP_ZOOM,
       pitch: 45,
       bearing: 0,
       attributionControl: false,
@@ -126,6 +131,9 @@ export function FullscreenMap({
     const handleDragStart = () => onUserDragRef.current();
     map.on('dragstart', handleDragStart);
     map.on('wheel', handleDragStart);
+    map.on('zoomstart', (ev) => {
+      if (ev.originalEvent) onUserDragRef.current();
+    });
     map.on('error', (ev) => {
       console.warn('MapLibre warning:', ev.error?.message ?? ev);
     });
@@ -219,6 +227,9 @@ export function FullscreenMap({
     const justReEnabledFollow = followCar && !prevFollowRef.current;
     prevFollowRef.current = followCar;
 
+    const recenterRequested = recenterTrigger !== prevRecenterTriggerRef.current;
+    prevRecenterTriggerRef.current = recenterTrigger;
+
     const panelChanged =
       prevPanelLayoutRef.current.left !== leftCardOpen ||
       prevPanelLayoutRef.current.right !== rightCardOpen;
@@ -232,7 +243,13 @@ export function FullscreenMap({
       ? Math.abs(shortestAngleDiff(prevCam.bearing, stableBearingRef.current))
       : Infinity;
 
-    if (justReEnabledFollow || panelChanged || movedCam >= 2 || bearingDelta >= 3) {
+    if (
+      justReEnabledFollow ||
+      recenterRequested ||
+      panelChanged ||
+      movedCam >= 2 ||
+      bearingDelta >= 3
+    ) {
       lastCameraPosRef.current = {
         lat: gps.lat,
         lng: gps.lng,
@@ -242,7 +259,10 @@ export function FullscreenMap({
         center: [gps.lng, gps.lat],
         bearing: stableBearingRef.current,
         pitch: 48,
-        zoom: Math.max(map.getZoom(), 15.8),
+        zoom:
+          justReEnabledFollow || recenterRequested
+            ? DEFAULT_MAP_ZOOM
+            : Math.max(map.getZoom(), DEFAULT_MAP_ZOOM),
         padding: {
           left: leftCardOpen ? 330 : 20,
           right: rightCardOpen ? 340 : 20,
@@ -252,7 +272,7 @@ export function FullscreenMap({
         duration: 700,
       });
     }
-  }, [gps, followCar, leftCardOpen, rightCardOpen]);
+  }, [gps, followCar, recenterTrigger, leftCardOpen, rightCardOpen]);
 
   useEffect(() => {
     const map = mapRef.current;

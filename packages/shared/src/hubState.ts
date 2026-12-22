@@ -129,7 +129,16 @@ export function applyMusicAction(
     case 'music:play_now': {
       const target = state.queue.find((t) => t.id === action.trackId);
       if (!target) return state;
-      const nextQueue = state.queue.filter((t) => t.id !== action.trackId);
+      const filteredQueue = state.queue.filter((t) => t.id !== action.trackId);
+      const cycledCurrent = state.playback.currentTrack
+        ? {
+            ...dataSafeClone(state.playback.currentTrack),
+            votes: 1,
+            votedBy: [],
+            addedAt: now,
+          }
+        : null;
+      const nextQueue = cycledCurrent ? [...filteredQueue, cycledCurrent] : filteredQueue;
       const nextHistory = state.playback.currentTrack
         ? [...state.history.slice(-19), dataSafeClone(state.playback.currentTrack)]
         : state.history;
@@ -178,16 +187,31 @@ export function applyMusicAction(
         };
       }
       if (action.action === 'next') {
+        if (state.queue.length === 0) {
+          if (!state.playback.currentTrack) return state;
+          return {
+            ...state,
+            playback: { ...state.playback, isPlaying: false, updatedAt: now },
+          };
+        }
         const nextHistory = state.playback.currentTrack
-          ? [...state.history.slice(-19), state.playback.currentTrack]
+          ? [...state.history.slice(-19), dataSafeClone(state.playback.currentTrack)]
           : state.history;
         const [nextTrack, ...rest] = state.queue;
+        const cycledCurrent = state.playback.currentTrack
+          ? {
+              ...dataSafeClone(state.playback.currentTrack),
+              votes: 1,
+              votedBy: [],
+              addedAt: now,
+            }
+          : null;
         return {
           ...state,
-          queue: rest,
+          queue: cycledCurrent ? [...rest, cycledCurrent] : rest,
           history: nextHistory,
           playback: {
-            currentTrack: nextTrack ?? null,
+            currentTrack: nextTrack ? dataSafeClone(nextTrack) : null,
             isPlaying: Boolean(nextTrack),
             updatedAt: now,
           },
@@ -197,15 +221,16 @@ export function applyMusicAction(
         const prevTrack = state.history[state.history.length - 1];
         if (!prevTrack) return state;
         const nextHistory = state.history.slice(0, -1);
+        const withoutPrev = state.queue.filter((t) => t.videoId !== prevTrack.videoId);
         const nextQueue = state.playback.currentTrack
-          ? [state.playback.currentTrack, ...state.queue]
-          : state.queue;
+          ? [dataSafeClone(state.playback.currentTrack), ...withoutPrev]
+          : withoutPrev;
         return {
           ...state,
           queue: nextQueue,
           history: nextHistory,
           playback: {
-            currentTrack: prevTrack,
+            currentTrack: dataSafeClone(prevTrack),
             isPlaying: true,
             updatedAt: now,
           },
