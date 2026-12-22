@@ -138,7 +138,7 @@ export async function fetchYouTubePlaylistViaApiOrMirrors(
     const timer = window.setTimeout(() => ctrl.abort(), 8000);
     try {
       const url =
-        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=25` +
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50` +
         `&playlistId=${encodeURIComponent(playlistId)}&key=${encodeURIComponent(trimmedKey)}`;
       const resp = await fetch(url, { signal: ctrl.signal });
       if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
@@ -300,7 +300,8 @@ function decodeBasicEntities(text: string): string {
  */
 export async function resolvePlaylistViaIframe(
   playlistId: string,
-  startVideoId?: string
+  startVideoId?: string,
+  excludeVideoIds?: Set<string>
 ): Promise<YouTubeTrackCandidate[]> {
   try {
     await loadYouTubeIframeApi();
@@ -354,7 +355,7 @@ export async function resolvePlaylistViaIframe(
       return false;
     };
 
-    maxTimer = window.setTimeout(() => cleanup([]), 6500);
+    maxTimer = window.setTimeout(() => cleanup([]), 7500);
 
     try {
       tempPlayer = new window.YT.Player(target, {
@@ -381,7 +382,6 @@ export async function resolvePlaylistViaIframe(
             tryRead();
           },
           onError: (ev: { target: any }) => {
-            // Do not discard playlist metadata if the 1st video has embedding disabled (101/150)
             if (tryRead()) return;
             if (!skippedFirstError) {
               skippedFirstError = true;
@@ -401,20 +401,25 @@ export async function resolvePlaylistViaIframe(
 
   if (videoIds.length === 0) return [];
 
-  let orderedIds = videoIds.slice(0, 20);
+  let orderedIds = videoIds.slice(0, 50);
   if (startVideoId) {
     const idx = orderedIds.indexOf(startVideoId);
     if (idx > 0) {
       orderedIds = [startVideoId, ...orderedIds.slice(0, idx), ...orderedIds.slice(idx + 1)];
     } else if (idx === -1) {
-      orderedIds = [startVideoId, ...orderedIds.slice(0, 19)];
+      orderedIds = [startVideoId, ...orderedIds.slice(0, 49)];
     }
   }
 
-  // Enrich titles in parallel batches of 5 via CORS-friendly noembed.com
+  if (excludeVideoIds && excludeVideoIds.size > 0) {
+    orderedIds = orderedIds.filter((id) => !excludeVideoIds.has(id));
+  }
+  if (orderedIds.length === 0) return [];
+
+  // Enrich titles in parallel batches of 10 via CORS-friendly noembed.com
   const tracks: YouTubeTrackCandidate[] = [];
-  for (let i = 0; i < orderedIds.length; i += 5) {
-    const chunk = orderedIds.slice(i, i + 5);
+  for (let i = 0; i < orderedIds.length; i += 10) {
+    const chunk = orderedIds.slice(i, i + 10);
     const resolved = await Promise.all(chunk.map((id) => resolveYouTubeTrack(id)));
     for (const item of resolved) {
       if (item) tracks.push(item);
@@ -424,16 +429,29 @@ export async function resolvePlaylistViaIframe(
 }
 
 /**
- * Resolves playlist tracks using YouTube Data API v3 / public mirrors first,
- * and falls back seamlessly to native YouTube IFrame `cuePlaylist` if no key is configured.
+ * Resolves playlist tracks using YouTube Data API v3 / public mirrors first (fast initial batch),
+ * and expands up to 50 tracks via native YouTube IFrame `getPlaylist()` (either immediately if mirrors
+ * had 0 tracks, or streaming the remaining tracks via `onMoreTracks`).
  */
 export async function resolvePlaylistTracks(
   playlistId: string,
   ytApiKey?: string,
-  startVideoId?: string
+  startVideoId?: string,
+  onMoreTracks?: (extraTracks: YouTubeTrackCandidate[]) => void
 ): Promise<YouTubePlaylistResponse> {
   const apiRes = await fetchYouTubePlaylistViaApiOrMirrors(playlistId, ytApiKey, startVideoId);
-  if (apiRes.error === 'invalid_key' || apiRes.tracks.length > 0) {
+  if (apiRes.error === 'invalid_key') {
+    return apiRes;
+  }
+
+  if (apiRes.tracks.length > 0) {
+    // Expand beyond RSS/mirror limit (10-25 tracks) in background via native IFrame API (up to 50 tracks)
+    if (onMoreTracks && !ytApiKey?.trim()) {
+      const seenIds = new Set(apiRes.tracks.map((t) => t.videoId));
+      void resolvePlaylistViaIframe(playlistId, startVideoId, seenIds).then((more) => {
+        if (more.length > 0) onMoreTracks(more);
+      });
+    }
     return apiRes;
   }
 

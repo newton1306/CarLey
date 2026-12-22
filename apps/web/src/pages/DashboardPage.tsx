@@ -127,6 +127,15 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
   const [activeGpsDeviceId, setActiveGpsDeviceId] = useState<string | null>(null);
   const [gpsNow, setGpsNow] = useState(() => Date.now());
   const [followCar, setFollowCar] = useState(true);
+  const [recenterTrigger, setRecenterTrigger] = useState(0);
+
+  // Lock main iPad viewport strictly static while keeping inner scroll menus responsive
+  useEffect(() => {
+    document.documentElement.classList.add('dashboard-locked');
+    return () => {
+      document.documentElement.classList.remove('dashboard-locked');
+    };
+  }, []);
 
   // Multi-Device PeerJS WebRTC Hub + persisted music state
   const [hubStatus, setHubStatus] = useState<'connecting' | 'ready' | 'error'>('connecting');
@@ -246,28 +255,45 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
           const curSettings = settingsRef.current;
           const tr = TRANSLATIONS[curSettings.lang];
           notify(tr.playlistResolving, 'info');
-          void resolvePlaylistTracks(msg.playlistId, curSettings.ytApiKey, msg.startVideoId).then(
-            (res) => {
-              if (res.tracks.length > 0) {
-                setMusicState((prev) =>
-                  applyMusicAction(prev, {
-                    type: 'music:add_batch',
-                    tracks: res.tracks.map((track) => ({
-                      videoId: track.videoId,
-                      title: track.title,
-                      artist: track.artist,
-                      thumbnail: track.thumbnail,
-                      durationSec: track.durationSec,
-                      addedBy: msg.addedBy || 'Phone',
-                    })),
-                  })
-                );
-                notify(`${tr.playlistAdded} (+${res.tracks.length})`, 'success');
-              } else {
-                notify(tr.playlistEmpty, 'error');
-              }
+          const addTracksFromList = (
+            list: Array<{
+              videoId: string;
+              title: string;
+              artist: string;
+              thumbnail: string;
+              durationSec?: number;
+            }>
+          ) => {
+            setMusicState((prev) =>
+              applyMusicAction(prev, {
+                type: 'music:add_batch',
+                tracks: list.map((track) => ({
+                  videoId: track.videoId,
+                  title: track.title,
+                  artist: track.artist,
+                  thumbnail: track.thumbnail,
+                  durationSec: track.durationSec,
+                  addedBy: msg.addedBy || 'Phone',
+                })),
+              })
+            );
+          };
+          void resolvePlaylistTracks(
+            msg.playlistId,
+            curSettings.ytApiKey,
+            msg.startVideoId,
+            (extra) => {
+              addTracksFromList(extra);
+              notify(`${tr.playlistAdded} (+${extra.length})`, 'success');
             }
-          );
+          ).then((res) => {
+            if (res.tracks.length > 0) {
+              addTracksFromList(res.tracks);
+              notify(`${tr.playlistAdded} (+${res.tracks.length})`, 'success');
+            } else {
+              notify(tr.playlistEmpty, 'error');
+            }
+          });
           return;
         }
         if (
@@ -828,12 +854,13 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
   );
 
   return (
-    <main className="relative w-screen h-[100dvh] overflow-hidden select-none">
+    <main className="fixed inset-0 w-screen h-[100dvh] overflow-hidden overscroll-none select-none">
       {/* Layer 0: Always-behind Fullscreen Map */}
       <FullscreenMap
         isDark={isDark}
         gps={mapGps ?? fallbackMapGps}
         followCar={followCar}
+        recenterTrigger={recenterTrigger}
         onUserDrag={handleUserDrag}
         route={route}
         pois={pois}
@@ -937,7 +964,10 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
             {!followCar && (
               <button
                 type="button"
-                onClick={() => setFollowCar(true)}
+                onClick={() => {
+                  setFollowCar(true);
+                  setRecenterTrigger((n) => n + 1);
+                }}
                 className={`pointer-events-auto absolute bottom-2 left-1/2 -translate-x-1/2 h-9 px-3.5 rounded-xl border backdrop-blur-2xl shadow-lg flex items-center gap-1.5 text-xs font-semibold transition active:scale-95 ${
                   isDark
                     ? 'bg-[#16181D]/92 text-white border-white/10'

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -105,6 +105,9 @@ export function RightHudColumn({
   const latestQueueLenRef = useRef(queue.length);
   latestQueueLenRef.current = queue.length;
   const suppressSyncUntilRef = useRef(0);
+  const consecutiveErrorCountRef = useRef(0);
+  const queueListRef = useRef<HTMLDivElement | null>(null);
+  const prevRowTopsRef = useRef<Map<string, number>>(new Map());
   const blockedTextRef = useRef(t.ytEmbedBlocked);
   blockedTextRef.current = t.ytEmbedBlocked;
 
@@ -149,6 +152,7 @@ export function RightHudColumn({
         ytPlayerRef.current = new window.YT.Player(playerHostRef.current, {
           width: '100%',
           height: '100%',
+          host: 'https://www.youtube-nocookie.com',
           videoId: initialTrackId,
           playerVars: {
             playsinline: 1,
@@ -184,9 +188,11 @@ export function RightHudColumn({
             onStateChange: (ev: { data: number }) => {
               if (ev.data === 0) {
                 setAutoplayBlocked(false);
+                consecutiveErrorCountRef.current = 0;
                 onControlRef.current('next');
               } else if (ev.data === 1) {
                 setAutoplayBlocked(false);
+                consecutiveErrorCountRef.current = 0;
                 if (Date.now() > suppressSyncUntilRef.current) {
                   onControlRef.current('sync_state', true);
                 }
@@ -200,9 +206,14 @@ export function RightHudColumn({
               if ([2, 5, 100, 101, 150].includes(ev.data)) {
                 setAutoplayBlocked(false);
                 onNotifyRef.current?.(blockedTextRef.current, 'error');
-                if (latestQueueLenRef.current > 0) {
+                consecutiveErrorCountRef.current += 1;
+                if (
+                  latestQueueLenRef.current > 0 &&
+                  consecutiveErrorCountRef.current <= latestQueueLenRef.current
+                ) {
                   onControlRef.current('next');
                 } else {
+                  consecutiveErrorCountRef.current = 0;
                   onControlRef.current('sync_state', false);
                 }
               }
@@ -303,12 +314,56 @@ export function RightHudColumn({
     onNotify?.(t.ytAdded, 'success');
   };
 
-  const enqueueBatch = (items: YouTubeTrackCandidate[]) => {
+  // Smooth FLIP slide-up animation whenever tracks reorder or finish and cycle to bottom
+  useLayoutEffect(() => {
+    const container = queueListRef.current;
+    if (!container) return;
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-track-id]'));
+    const nextTops = new Map<string, number>();
+
+    for (const row of rows) {
+      const id = row.dataset.trackId;
+      if (!id) continue;
+      const newTop = row.getBoundingClientRect().top;
+      nextTops.set(id, newTop);
+      const prevTop = prevRowTopsRef.current.get(id);
+      if (typeof prevTop !== 'number') continue;
+      const deltaY = prevTop - newTop;
+      if (Math.abs(deltaY) < 2) continue;
+
+      if (deltaY > 0) {
+        // Track moved UP (e.g. next songs shifting upward when active song finishes)
+        row.style.transition = 'none';
+        row.style.transform = `translateY(${deltaY}px)`;
+        void row.offsetHeight;
+        requestAnimationFrame(() => {
+          row.style.transition = 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)';
+          row.style.transform = 'translateY(0)';
+        });
+      } else if (deltaY < -30) {
+        // Finished track cycled to bottom -> gentle fade/settle in
+        row.style.transition = 'none';
+        row.style.opacity = '0.25';
+        row.style.transform = 'translateY(14px)';
+        void row.offsetHeight;
+        requestAnimationFrame(() => {
+          row.style.transition =
+            'transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 420ms ease';
+          row.style.opacity = '1';
+          row.style.transform = 'translateY(0)';
+        });
+      }
+    }
+
+    prevRowTopsRef.current = nextTops;
+  }, [playback.currentTrack?.id, queue]);
+
+  const enqueueBatch = (items: YouTubeTrackCandidate[], skipDupToast = false) => {
     const existingIds = new Set<string>(queue.map((q) => q.videoId));
     if (playback.currentTrack?.videoId) existingIds.add(playback.currentTrack.videoId);
     const fresh = items.filter((item) => !existingIds.has(item.videoId));
     if (fresh.length === 0) {
-      onNotify?.(t.ytDuplicate, 'info');
+      if (!skipDupToast) onNotify?.(t.ytDuplicate, 'info');
       return;
     }
     onAddTracksBatch(
@@ -339,7 +394,21 @@ export function RightHudColumn({
         setSearchStatusMsg(t.playlistResolving);
         const isPurePlaylist = !videoId || /\/playlist\b/i.test(q);
         const [playlistRes, singleRes] = await Promise.all([
-          resolvePlaylistTracks(playlistId, ytApiKey, videoId ?? undefined),
+          resolvePlaylistTracks(
+            playlistId,
+            ytApiKey,
+            videoId ?? undefined,
+            isPurePlaylist
+              ? (extra) => enqueueBatch(extra, true)
+              : (extra) => {
+                  setPendingPlaylist((prev) => {
+                    if (!prev) return prev;
+                    const seen = new Set(prev.tracks.map((tr) => tr.videoId));
+                    const add = extra.filter((tr) => !seen.has(tr.videoId));
+                    return add.length > 0 ? { ...prev, tracks: [...prev.tracks, ...add] } : prev;
+                  });
+                }
+          ),
           !isPurePlaylist && videoId ? searchYouTubeTracks(q, ytApiKey) : Promise.resolve(null),
         ]);
 
@@ -744,15 +813,73 @@ export function RightHudColumn({
               )}
 
               <div className={`text-[11px] font-semibold shrink-0 ${mutedCls}`}>
-                {t.upNext} ({queue.length})
+                {lang === 'th' ? 'รายการเพลง' : 'Playlist'} (
+                {queue.length + (playback.currentTrack ? 1 : 0)})
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto hud-scroll flex flex-col gap-1 pr-0.5">
+              <div
+                ref={queueListRef}
+                className="flex-1 min-h-0 overflow-y-auto hud-scroll flex flex-col gap-1 pr-0.5"
+              >
+                {playback.currentTrack && (
+                  <div
+                    key={playback.currentTrack.id}
+                    data-track-id={playback.currentTrack.id}
+                    className={`flex items-center gap-2 p-2 rounded-xl border ${
+                      isDark
+                        ? 'bg-[#3E6AE1]/18 border-[#3E6AE1]/55 text-[#F4F5F7]'
+                        : 'bg-[#3E6AE1]/10 border-[#3E6AE1]/45 text-[#171A20]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onControl(playback.isPlaying ? 'pause' : 'play')}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                    >
+                      <div className="relative shrink-0">
+                        <img
+                          src={playback.currentTrack.thumbnail}
+                          alt=""
+                          className="w-10 h-7 rounded-md object-cover ring-2 ring-[#3E6AE1]"
+                        />
+                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#3E6AE1] border border-white animate-pulse" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] font-bold text-[#3E6AE1] uppercase tracking-wide flex items-center gap-1">
+                          <span>
+                            {playback.isPlaying
+                              ? lang === 'th'
+                                ? 'กำลังเล่น'
+                                : 'Playing'
+                              : lang === 'th'
+                              ? 'หยุดชั่วคราว'
+                              : 'Paused'}
+                          </span>
+                        </div>
+                        <div className="text-xs font-bold truncate">
+                          {playback.currentTrack.title}
+                        </div>
+                        <div className={`text-[10px] truncate ${mutedCls}`}>
+                          {playback.currentTrack.artist} · {playback.currentTrack.addedBy}
+                        </div>
+                      </div>
+                    </button>
+                    <span className="px-2 py-1 rounded-lg bg-[#3E6AE1] text-white text-[10px] font-bold shrink-0">
+                      {playback.isPlaying ? (
+                        <Pause className="w-3 h-3" />
+                      ) : (
+                        <Play className="w-3 h-3" />
+                      )}
+                    </span>
+                  </div>
+                )}
+
                 {queue.map((track) => {
                   const hasVoted = track.votedBy.includes(clientId);
                   return (
                     <div
                       key={track.id}
+                      data-track-id={track.id}
                       className={`flex items-center gap-2 p-1.5 rounded-xl transition ${subtleBtnCls}`}
                     >
                       <button

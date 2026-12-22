@@ -12,6 +12,26 @@
     -webkit-tap-highlight-color: transparent;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Noto Sans Thai", "Segoe UI", Roboto, sans-serif;
   }
+
+  /* Keep main iPad HUD viewport strictly static (no rubber-band or page scroll),
+     while leaving inner scrollable panels (.hud-scroll) & map gestures responsive */
+  html.dashboard-locked,
+  html.dashboard-locked body,
+  html.dashboard-locked #root {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+    touch-action: none;
+  }
+}
+
+.hud-scroll {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* Custom thin scrollbars for HUD cards */
