@@ -101,7 +101,8 @@ export type PhoneToHubMessage =
     }
   | { type: 'nav:set_destination'; destination: RemoteDestinationCommand }
   | { type: 'nav:cancel'; deviceName?: string }
-  | { type: 'ping'; ts: number };
+  | { type: 'ping'; ts: number }
+  | { type: 'hub:yield'; ts: number };
 
 export type HubToPhoneMessage =
   | { type: 'hub:snapshot'; snapshot: HubSnapshot }

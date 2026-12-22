@@ -157,12 +157,22 @@ export function TopHudBar({
               hubStatus === 'ready'
                 ? 'bg-emerald-500'
                 : hubStatus === 'connecting'
-                ? 'bg-amber-500'
+                ? 'bg-amber-500 animate-pulse'
                 : 'bg-red-500'
             }`}
           />
           <Smartphone className="w-3.5 h-3.5 shrink-0" />
-          <span className="tabular-nums">{connectedCount}</span>
+          <span className="tabular-nums">
+            {hubStatus === 'ready'
+              ? connectedCount
+              : hubStatus === 'connecting'
+              ? lang === 'th'
+                ? 'กำลังเชื่อม'
+                : 'Connecting'
+              : lang === 'th'
+              ? 'หลุด'
+              : 'Error'}
+          </span>
         </button>
 
         <span className="opacity-15">|</span>

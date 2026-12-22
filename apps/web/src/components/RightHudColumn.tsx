@@ -11,6 +11,7 @@ import {
   Play,
   Plus,
   QrCode,
+  RefreshCw,
   SkipBack,
   SkipForward,
   Smartphone,
@@ -47,11 +48,13 @@ interface RightHudColumnProps {
   playback: PlaybackState;
   queue: QueueTrack[];
   devices: ConnectedPhoneDevice[];
+  hubStatus?: 'connecting' | 'ready' | 'error';
   activeGpsDeviceId: string | null;
   ytApiKey: string;
   onSaveYtApiKey: (key: string) => void;
   onSelectGpsDevice: (deviceId: string | null) => void;
   onKickDevice: (deviceId: string) => void;
+  onRetryHub?: () => void;
   onAddTrack: (track: Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'>) => void;
   onAddTracksBatch: (tracks: Array<Omit<QueueTrack, 'id' | 'votes' | 'votedBy' | 'addedAt'>>) => void;
   onRemoveTrack: (trackId: string) => void;
@@ -73,11 +76,13 @@ export function RightHudColumn({
   playback,
   queue,
   devices,
+  hubStatus = 'ready',
   activeGpsDeviceId,
   ytApiKey,
   onSaveYtApiKey,
   onSelectGpsDevice,
   onKickDevice,
+  onRetryHub,
   onAddTrack,
   onAddTracksBatch,
   onRemoveTrack,
@@ -808,6 +813,30 @@ export function RightHudColumn({
                 <QrCode className="w-4 h-4" />
                 <span>{t.pairPhone}</span>
               </button>
+
+              {hubStatus !== 'ready' && (
+                <div
+                  className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-[11px] font-semibold shrink-0 ${
+                    hubStatus === 'connecting'
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-500'
+                      : 'bg-red-500/10 border-red-500/30 text-red-500'
+                  }`}
+                >
+                  <span>
+                    {hubStatus === 'connecting' ? 'Connecting Hub...' : 'Hub Disconnected'}
+                  </span>
+                  {onRetryHub && (
+                    <button
+                      type="button"
+                      onClick={onRetryHub}
+                      className="px-2 py-1 rounded-lg bg-[#3E6AE1] text-white text-[10px] font-semibold inline-flex items-center gap-1 shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>{lang === 'th' ? 'เชื่อมต่อใหม่' : 'Retry'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className={`text-[11px] font-semibold shrink-0 ${mutedCls}`}>
                 {t.connectedDevices} ({devices.length})

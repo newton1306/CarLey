@@ -961,11 +961,13 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
             playback={musicState.playback}
             queue={musicState.queue}
             devices={devices}
+            hubStatus={hubStatus}
             activeGpsDeviceId={activeGpsDeviceId}
             ytApiKey={settings.ytApiKey}
             onSaveYtApiKey={(ytApiKey) => setSettings((s) => ({ ...s, ytApiKey }))}
             onSelectGpsDevice={(id) => setActiveGpsDeviceId(id)}
             onKickDevice={(id) => hubRef.current?.kickDevice(id)}
+            onRetryHub={() => hubRef.current?.forceReconnect()}
             onAddTrack={(track) => dispatchMusic({ type: 'music:add', track })}
             onAddTracksBatch={(tracks) => dispatchMusic({ type: 'music:add_batch', tracks })}
             onRemoveTrack={(trackId) => dispatchMusic({ type: 'music:remove', trackId })}
@@ -990,6 +992,7 @@ export function DashboardPage({ swUpdateReady, onApplySwUpdate }: DashboardPageP
           connectedCount={devices.length}
           onClose={() => setQrOpen(false)}
           onChangeRoom={(roomId) => setSettings((s) => ({ ...s, roomId }))}
+          onRetryHub={() => hubRef.current?.forceReconnect()}
           onNotify={notify}
         />
       </Suspense>
