@@ -82,6 +82,13 @@ export function distanceToPolylineMeters(p: LatLng, coordsLngLat: [number, numbe
   return min;
 }
 
+function extractUrlFromText(input: string): string {
+  const trimmed = input.trim();
+  const match = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+  if (match) return match[0];
+  return trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
+}
+
 /**
  * Extracts YouTube 11-char video ID from youtube.com, music.youtube.com, youtu.be, shorts, or raw ID.
  */
@@ -91,7 +98,7 @@ export function extractYouTubeVideoId(input: string): string | null {
     return trimmed;
   }
   try {
-    const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const url = new URL(extractUrlFromText(trimmed));
     const host = url.hostname.replace(/^www\./, '').toLowerCase();
     if (host === 'youtu.be') {
       const id = url.pathname.split('/').filter(Boolean)[0];
@@ -112,15 +119,15 @@ export function extractYouTubeVideoId(input: string): string | null {
 }
 
 /**
- * Extracts YouTube / YouTube Music playlist ID from playlist/watch/youtu.be URLs or bare playlist IDs.
+ * Extracts YouTube / YouTube Music playlist ID from playlist/watch/youtu.be/browse URLs (or share text) or bare playlist IDs.
  */
 export function extractYouTubePlaylistId(input: string): string | null {
   const trimmed = input.trim();
-  if (/^(PL|OLAK5uy_|UU|FL|LL|RDCLAK5uy_)[a-zA-Z0-9_-]{8,64}$/.test(trimmed)) {
+  if (/^(PL|OLAK5uy_|UU|FL|LL|RDCLAK5uy_)[a-zA-Z0-9_-]{6,128}$/.test(trimmed)) {
     return trimmed;
   }
   try {
-    const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const url = new URL(extractUrlFromText(trimmed));
     const host = url.hostname.replace(/^www\./, '').toLowerCase();
     if (
       host === 'youtube.com' ||
@@ -129,8 +136,16 @@ export function extractYouTubePlaylistId(input: string): string | null {
       host === 'youtu.be'
     ) {
       const list = url.searchParams.get('list');
-      if (list && /^[a-zA-Z0-9_-]{10,64}$/.test(list)) {
+      if (list && /^[a-zA-Z0-9_-]{6,128}$/.test(list)) {
         return list;
+      }
+      // YouTube Music share/browse playlist URLs: music.youtube.com/browse/VLPL...
+      const parts = url.pathname.split('/').filter(Boolean);
+      if (parts[0] === 'browse' && parts[1] && parts[1].startsWith('VL')) {
+        const stripped = parts[1].slice(2);
+        if (/^[a-zA-Z0-9_-]{6,128}$/.test(stripped)) {
+          return stripped;
+        }
       }
     }
   } catch {

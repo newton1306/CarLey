@@ -518,12 +518,8 @@ export async function searchYouTubeTracks(
     }
   }
 
-  // Fallback: public Piped API instances (CORS-enabled)
-  const pipedMirrors = [
-    'https://pipedapi.kavin.rocks',
-    'https://pipedapi.tokhmi.xyz',
-    'https://api.piped.private.coffee',
-  ];
+  // Fallback: CORS-enabled Piped API instance
+  const pipedMirrors = ['https://api.piped.private.coffee'];
 
   let anyValidResponse = false;
 

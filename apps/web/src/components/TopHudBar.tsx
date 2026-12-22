@@ -142,7 +142,7 @@ export function TopHudBar({
             className="h-7 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap shrink-0 transition"
           >
             <Download className="w-3 h-3" />
-            <span className="hidden md:inline">{t.swUpdateNow}</span>
+            <span>{t.swUpdateNow}</span>
           </button>
         )}
 

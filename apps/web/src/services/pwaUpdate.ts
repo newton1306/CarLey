@@ -24,6 +24,7 @@ export function useSwUpdate() {
 
     navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
 
+    let cleanupVisibility: (() => void) | null = null;
     void navigator.serviceWorker.getRegistration().then((reg) => {
       if (!mounted || !reg) return;
       if (reg.waiting) {
@@ -38,10 +39,23 @@ export function useSwUpdate() {
           }
         });
       });
+
+      const checkUpdate = () => {
+        if (document.visibilityState === 'hidden') return;
+        void reg.update().catch(() => {});
+      };
+      void reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', checkUpdate);
+      window.addEventListener('online', checkUpdate);
+      cleanupVisibility = () => {
+        document.removeEventListener('visibilitychange', checkUpdate);
+        window.removeEventListener('online', checkUpdate);
+      };
     });
 
     return () => {
       mounted = false;
+      cleanupVisibility?.();
       navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
     };
   }, []);

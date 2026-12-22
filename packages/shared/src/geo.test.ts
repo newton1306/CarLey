@@ -43,10 +43,21 @@ describe('geo & YouTube utilities', () => {
     expect(extractYouTubeVideoId('not-a-valid-url')).toBeNull();
   });
 
-  it('extracts YouTube / YT Music playlist IDs from playlist URLs, watch+list links, and bare IDs', () => {
+  it('extracts YouTube / YT Music playlist IDs from playlist URLs, watch+list links, share text, and bare IDs', () => {
     expect(
       extractYouTubePlaylistId('https://music.youtube.com/playlist?list=PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj')
     ).toBe('PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj');
+    expect(
+      extractYouTubePlaylistId('https://music.youtube.com/playlist?list=PLDVvyJDYV9bg&si=UcgCeeJYOUNne6TC&drli=1')
+    ).toBe('PLDVvyJDYV9bg');
+    expect(
+      extractYouTubePlaylistId(
+        'ฟัง A 2026 Cover/Live Session บน YouTube Music https://music.youtube.com/playlist?list=PLDVvyJDYV9bg&si=UcgCeeJYOUNne6TC&drli=1'
+      )
+    ).toBe('PLDVvyJDYV9bg');
+    expect(
+      extractYouTubePlaylistId('https://music.youtube.com/browse/VLPLDVvyJDYV9bg?si=abc')
+    ).toBe('PLDVvyJDYV9bg');
     expect(
       extractYouTubePlaylistId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=OLAK5uy_k9XYZ1234567890')
     ).toBe('OLAK5uy_k9XYZ1234567890');

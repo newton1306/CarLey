@@ -1305,8 +1305,23 @@ export function MobileCompanionPage({
           {/* Results Scroll Area between Search Input and Keyboard */}
           <div className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-2">
             {notice && (
-              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-500 text-xs font-semibold">
+              <div
+                className={`p-3 rounded-xl border text-xs font-semibold ${
+                  notice.tone === 'error'
+                    ? 'bg-red-500/15 border-red-500/30 text-red-500'
+                    : notice.tone === 'success'
+                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                    : `${cardCls}`
+                }`}
+              >
                 {notice.text}
+              </div>
+            )}
+
+            {((searchSheet === 'music' && songSearching) ||
+              (searchSheet === 'nav' && placeSearching)) && (
+              <div className={`p-4 rounded-xl border text-center text-xs ${cardCls} ${mutedCls}`}>
+                {searchSheet === 'music' ? 'กำลังดึงรายการเพลง...' : 'กำลังค้นหาสถานที่...'}
               </div>
             )}
 
